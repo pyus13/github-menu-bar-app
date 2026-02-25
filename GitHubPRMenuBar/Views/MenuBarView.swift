@@ -1,4 +1,23 @@
 import SwiftUI
+import AppKit
+
+struct VisualEffectView: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+    }
+}
 
 struct MenuBarView: View {
     @ObservedObject var dataStore = PRDataStore.shared
@@ -136,32 +155,20 @@ struct MenuBarView: View {
         .frame(width: 650)
         .background(
             ZStack {
-                // Semi-transparent dark base for glass effect
-                LinearGradient(
-                    gradient: Gradient(stops: [
-                        .init(color: Color(white: 0.15, opacity: 0.85), location: 0.0),
-                        .init(color: Color(white: 0.12, opacity: 0.88), location: 0.5),
-                        .init(color: Color(white: 0.10, opacity: 0.90), location: 1.0)
-                    ]),
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                // Native macOS blur/vibrancy (real frosted glass effect)
+                VisualEffectView(material: .menu, blendingMode: .behindWindow)
 
-                // Light shimmer overlay for liquid glass effect
+                // Subtle shimmer overlay for depth
                 LinearGradient(
                     gradient: Gradient(colors: [
-                        Color.white.opacity(0.12),
+                        Color.white.opacity(0.06),
                         Color.clear,
-                        Color.white.opacity(0.06)
+                        Color.white.opacity(0.03)
                     ]),
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
                 .blendMode(.overlay)
-
-                // Subtle texture
-                Color.white.opacity(0.03)
-                    .blendMode(.softLight)
             }
         )
         .overlay(
