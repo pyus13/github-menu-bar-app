@@ -4,8 +4,8 @@ import Security
 class TokenManager {
     static let shared = TokenManager()
 
-    private let service = "com.githubprmenubar.token"
-    private let account = "github-token"
+    private let service = AppConfig.Keychain.tokenService
+    private let account = AppConfig.Keychain.githubTokenAccount
 
     private init() {}
 

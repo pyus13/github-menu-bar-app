@@ -24,6 +24,8 @@
 		AA0016 /* GitHubOAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0018 /* GitHubOAuthManager.swift */; };
 		AA0019 /* DeviceAuthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0019 /* DeviceAuthView.swift */; };
 		AA0020 /* SlackNotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0020 /* SlackNotificationManager.swift */; };
+		AA0021 /* AppConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0021 /* AppConfig.swift */; };
+		AA0022 /* Secrets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0022 /* Secrets.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -46,6 +48,9 @@
 		BB0018 /* GitHubOAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubOAuthManager.swift; sourceTree = "<group>"; };
 		BB0019 /* DeviceAuthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceAuthView.swift; sourceTree = "<group>"; };
 		BB0020 /* SlackNotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SlackNotificationManager.swift; sourceTree = "<group>"; };
+		BB0021 /* AppConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppConfig.swift; sourceTree = "<group>"; };
+		BB0022 /* Secrets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Secrets.swift; sourceTree = "<group>"; };
+		BB0023 /* Secrets.swift.example */ = {isa = PBXFileReference; lastKnownFileType = text; path = Secrets.swift.example; sourceTree = "<group>"; };
 		CC0001 /* GitHubPRMenuBar.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GitHubPRMenuBar.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -75,6 +80,7 @@
 				EE0005 /* Models */,
 				EE0006 /* Services */,
 				EE0007 /* Views */,
+				EE0008 /* Config */,
 				BB0014 /* Assets.xcassets */,
 				BB0016 /* GitHubPRMenuBar.entitlements */,
 			);
@@ -132,6 +138,16 @@
 				BB0013 /* SetupView.swift */,
 			);
 			path = Views;
+			sourceTree = "<group>";
+		};
+		EE0008 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				BB0021 /* AppConfig.swift */,
+				BB0022 /* Secrets.swift */,
+				BB0023 /* Secrets.swift.example */,
+			);
+			path = Config;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -219,6 +235,8 @@
 				AA0013 /* SetupView.swift in Sources */,
 				AA0016 /* GitHubOAuthManager.swift in Sources */,
 				AA0020 /* SlackNotificationManager.swift in Sources */,
+				AA0021 /* AppConfig.swift in Sources */,
+				AA0022 /* Secrets.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

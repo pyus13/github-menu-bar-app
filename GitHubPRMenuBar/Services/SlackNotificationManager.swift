@@ -55,8 +55,8 @@ class SlackNotificationManager {
     static let shared = SlackNotificationManager()
 
     // Keychain identifiers
-    private let service = "com.githubprmenubar.slack"
-    private let webhookAccount = "slack-webhook-url"
+    private let service = AppConfig.Keychain.slackService
+    private let webhookAccount = AppConfig.Keychain.slackWebhookAccount
 
     // UserDefaults keys
     private let enabledKey = "slackNotificationsEnabled"

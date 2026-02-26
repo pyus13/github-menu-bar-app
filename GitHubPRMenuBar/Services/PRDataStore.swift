@@ -9,6 +9,7 @@ class PRDataStore: ObservableObject {
     @Published var error: String?
     @Published var lastRefreshTime: Date?
     @Published var hasOverduePRs: Bool = false
+    @Published var currentUser: GitHubUser?
 
     private var refreshTimer: Timer?
     private var refreshInterval: TimeInterval {
@@ -61,6 +62,10 @@ class PRDataStore: ObservableObject {
 
                 // Check if there are any overdue PRs
                 self.hasOverduePRs = prs.contains { $0.isOverdue }
+            }
+
+            if let user = try? await GitHubAPIClient.shared.getCurrentUser() {
+                await MainActor.run { self.currentUser = user }
             }
 
             // Check for newly overdue PRs and send Slack notifications

@@ -22,6 +22,7 @@ struct VisualEffectView: NSViewRepresentable {
 struct MenuBarView: View {
     @ObservedObject var dataStore = PRDataStore.shared
     @State private var showingSettings = false
+    @State private var showingProfileMenu = false
     @State private var rateLimitInfo: String = ""
     @State private var refreshTrigger = UUID()
 
@@ -52,6 +53,64 @@ struct MenuBarView: View {
                 .buttonStyle(.plain)
                 .help("Refresh")
                 .keyboardShortcut("r", modifiers: .command)
+
+                Button(action: { showingProfileMenu.toggle() }) {
+                    if let avatarUrl = dataStore.currentUser?.avatarUrl,
+                       let url = URL(string: avatarUrl) {
+                        AsyncImage(url: url) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: {
+                            Image(systemName: "person.circle.fill")
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(width: 22, height: 22)
+                        .clipShape(Circle())
+                    } else {
+                        Image(systemName: "person.circle.fill")
+                            .font(.system(size: 20))
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help(dataStore.currentUser.map { "Signed in as \($0.login)" } ?? "Profile")
+                .popover(isPresented: $showingProfileMenu, arrowEdge: .bottom) {
+                    VStack(spacing: 0) {
+                        Button(action: {
+                            showingProfileMenu = false
+                            if let url = URL(string: "https://square.cloud.looker.com/dashboards/41012") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "chart.bar.fill")
+                                Text("My contributions")
+                                Spacer()
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.plain)
+
+                        Divider()
+
+                        Button(action: {
+                            showingProfileMenu = false
+                            if let url = URL(string: "https://square.cloud.looker.com/dashboards/39892") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "chart.line.uptrend.xyaxis")
+                                Text("Org Trend")
+                                Spacer()
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .frame(minWidth: 160)
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -158,17 +217,8 @@ struct MenuBarView: View {
                 // Native macOS blur/vibrancy (real frosted glass effect)
                 VisualEffectView(material: .menu, blendingMode: .behindWindow)
 
-                // Subtle shimmer overlay for depth
-                LinearGradient(
-                    gradient: Gradient(colors: [
-                        Color.white.opacity(0.06),
-                        Color.clear,
-                        Color.white.opacity(0.03)
-                    ]),
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                .blendMode(.overlay)
+                // Dark overlay for black tinted transparency
+                Color.black.opacity(0.30)
             }
         )
         .overlay(

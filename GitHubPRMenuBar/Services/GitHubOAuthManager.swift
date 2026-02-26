@@ -20,8 +20,7 @@ struct DeviceCodeResponse {
 class GitHubOAuthManager {
     static let shared = GitHubOAuthManager()
 
-    // GitHub App Client ID for device flow
-    private let clientId = "Iv23liFR1Cf1s0ekbAB1"
+    private let clientId = AppConfig.githubClientID
 
     // Track device flow state
     private var currentDeviceCode: String?
@@ -271,7 +270,7 @@ class GitHubOAuthManager {
 
     // MARK: - Keychain Storage
 
-    private let keychainService = "com.githubprmenubar.oauth"
+    private let keychainService = AppConfig.Keychain.oauthService
 
     private func saveRefreshToken(_ token: String) {
         guard let data = token.data(using: .utf8) else { return }
