@@ -1,0 +1,40 @@
+name: Build macOS App
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Debug
+        run: |
+          xcodebuild \
+            -project GitHubPRMenuBar.xcodeproj \
+            -scheme GitHubPRMenuBar \
+            -configuration Debug \
+            -derivedDataPath ./build \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Build Release (Universal)
+        run: |
+          xcodebuild \
+            -project GitHubPRMenuBar.xcodeproj \
+            -scheme GitHubPRMenuBar \
+            -configuration Release \
+            -derivedDataPath ./build \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=YES \
+            build
