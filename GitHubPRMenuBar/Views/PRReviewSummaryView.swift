@@ -270,14 +270,14 @@ struct PRReviewSummaryView: View {
                     .font(.caption)
                     .foregroundColor(.primary)
             case .changesRequested:
-                Image(systemName: "xmark.circle.fill")
+                Image(systemName: "exclamationmark.circle.fill")
                     .foregroundColor(.red)
                     .font(.caption2)
                 Text("\(reviewer.login) (changes requested)")
                     .font(.caption)
                     .foregroundColor(.secondary)
             case .pending:
-                Image(systemName: "circle")
+                Image(systemName: "circle.dashed")
                     .foregroundColor(.secondary)
                     .font(.caption2)
                 Text("\(reviewer.login) pending")

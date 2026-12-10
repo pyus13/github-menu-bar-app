@@ -109,7 +109,7 @@ struct PRItemView: View {
                         // Line 1 trailing: CI glyph + human comment count (never an unread dot here)
                         HStack(spacing: 6) {
                             if pr.checkStatus != .unknown {
-                                checkStatusGlyph(pr.checkStatus)
+                                CheckStatusGlyph(status: pr.checkStatus)
                             }
                             if summary.newHumanCommentCount > 0 {
                                 HStack(spacing: 2) {
@@ -207,17 +207,20 @@ struct PRItemView: View {
         if showAuthorAvatar {
             AuthorAvatarView(login: pr.user.login, avatarUrl: pr.user.avatarUrl, size: 20)
         } else {
-            Image(systemName: prStateSymbolName)
-                .font(.body)
-                .foregroundColor(prStateColor)
+            if pr.isMerged {
+                Image(systemName: "arrow.triangle.merge")
+                    .font(.body.weight(.medium))
+                    .foregroundColor(prStateColor)
+                    .frame(width: 20, height: 20)
+            } else {
+                // Same mark as the app and menu bar icons, tinted by state.
+                PullRequestMark()
+                    .stroke(prStateColor, style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+                    .frame(width: 16, height: 16)
+                    .frame(width: 20, height: 20)
+                    .opacity(pr.draft ? 0.7 : 1)
+            }
         }
-    }
-
-    private var prStateSymbolName: String {
-        if pr.isMerged { return "arrow.triangle.merge" }
-        if pr.draft { return "doc.text" }
-        if pr.isClosedUnmerged { return "xmark.circle" }
-        return "arrow.triangle.pull"
     }
 
     private var prStateColor: Color {
@@ -225,26 +228,6 @@ struct PRItemView: View {
         if pr.draft { return .secondary }
         if pr.isClosedUnmerged { return .red }
         return .green
-    }
-
-    @ViewBuilder
-    private func checkStatusGlyph(_ status: CheckStatus) -> some View {
-        switch status {
-        case .success:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.caption)
-                .foregroundColor(.green)
-        case .failure:
-            Image(systemName: "xmark.circle.fill")
-                .font(.caption)
-                .foregroundColor(.red)
-        case .pending:
-            Image(systemName: "clock.fill")
-                .font(.caption)
-                .foregroundColor(.orange)
-        case .unknown:
-            EmptyView()
-        }
     }
 
     @ViewBuilder
@@ -457,7 +440,7 @@ struct InboxRowView: View {
                         // Line 1 trailing: CI glyph + human event count if multiple
                         HStack(spacing: 6) {
                             if let checkStatus = pr?.checkStatus, checkStatus != .unknown {
-                                checkIcon(checkStatus)
+                                CheckStatusGlyph(status: checkStatus)
                             }
                             if thread.events.count > 1 {
                                 HStack(spacing: 2) {
@@ -570,7 +553,7 @@ struct InboxRowView: View {
             }
         case .reviewRequested:
             HStack(spacing: 3) {
-                Image(systemName: "exclamationmark.bubble.fill")
+                Image(systemName: "eye.circle.fill")
                     .font(.caption2)
                     .foregroundColor(.orange)
                 Text("Review requested")
@@ -578,20 +561,6 @@ struct InboxRowView: View {
                     .foregroundColor(.secondary)
             }
         default:
-            EmptyView()
-        }
-    }
-
-    @ViewBuilder
-    private func checkIcon(_ status: CheckStatus) -> some View {
-        switch status {
-        case .success:
-            Image(systemName: "checkmark.circle.fill").font(.caption).foregroundColor(.green)
-        case .failure:
-            Image(systemName: "xmark.circle.fill").font(.caption).foregroundColor(.red)
-        case .pending:
-            Image(systemName: "clock.fill").font(.caption).foregroundColor(.orange)
-        case .unknown:
             EmptyView()
         }
     }
@@ -665,5 +634,70 @@ struct AuthorAvatarView: View {
                 .foregroundColor(.secondary)
         }
         .frame(width: size, height: size)
+    }
+}
+
+/// CI status, kept visually distinct from review verdicts: verdicts are filled circles
+/// (approved, changes requested, review requested); checks are bare marks in a fixed frame.
+struct CheckStatusGlyph: View {
+    let status: CheckStatus
+
+    var body: some View {
+        Group {
+            switch status {
+            case .success:
+                Image(systemName: "checkmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.green)
+            case .failure:
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.red)
+            case .pending:
+                Image(systemName: "circle.fill")
+                    .imageScale(.small)
+                    .font(.caption2)
+                    .foregroundColor(.orange)
+            case .unknown:
+                EmptyView()
+            }
+        }
+        .frame(width: 14, height: 14)
+        .help(helpText)
+        .accessibilityLabel(helpText)
+    }
+
+    private var helpText: String {
+        switch status {
+        case .success: return "Checks passing"
+        case .failure: return "Checks failing"
+        case .pending: return "Checks running"
+        case .unknown: return ""
+        }
+    }
+}
+
+/// The pull-request mark shared with the app icon and the menu bar icon
+/// (geometry in an 18-unit box, centred in whatever rect it is given).
+struct PullRequestMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        let unit = min(rect.width, rect.height) / 13.5
+        let ring: CGFloat = 1.85, stroke: CGFloat = 1.5
+        let left: CGFloat = 4.5, right: CGFloat = 12.5, top: CGFloat = 4.5, bottom: CGFloat = 13.5
+        let bend: CGFloat = 2.5, tip: CGFloat = 8.7, arm: CGFloat = 1.7
+        // Glyph bounds are about x 2.65...14.35, y 2.8...15.35; centre them in rect.
+        let dx = rect.midX - 8.5 * unit, dy = rect.midY - 9.05 * unit
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: dx + x * unit, y: dy + y * unit) }
+
+        var p = Path()
+        for (x, y) in [(left, top), (left, bottom), (right, bottom)] {
+            p.addEllipse(in: CGRect(x: dx + (x - ring) * unit, y: dy + (y - ring) * unit, width: ring * 2 * unit, height: ring * 2 * unit))
+        }
+        p.move(to: pt(left, top + ring + stroke / 2)); p.addLine(to: pt(left, bottom - ring - stroke / 2))
+        p.move(to: pt(right, bottom - ring - stroke / 2)); p.addLine(to: pt(right, top + bend))
+        p.addArc(tangent1End: pt(right, top), tangent2End: pt(right - bend, top), radius: bend * unit)
+        p.addLine(to: pt(tip, top))
+        p.move(to: pt(tip + arm, top - arm)); p.addLine(to: pt(tip, top)); p.addLine(to: pt(tip + arm, top + arm))
+        return p
     }
 }
