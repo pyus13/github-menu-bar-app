@@ -94,16 +94,37 @@ enum ScreenshotRenderer {
             ("sign_in_expired", 400, 560, {
                 populateSampleData(into: store, settings: settings)
                 store.appError = .unauthorized
+                UpdateManager.shared.state = .idle
+                return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .inbox))
+            }),
+            ("update_available", 400, 560, {
+                populateSampleData(into: store, settings: settings)
+                store.appError = nil
+                UpdateManager.shared.state = .updateAvailable(
+                    AppReleaseInfo(
+                        version: AppSemVer(2, 1, 0),
+                        tagName: "v2.1.0",
+                        title: "v2.1.0",
+                        releaseNotes: "Built-in auto-updates and icon polish.",
+                        htmlURL: URL(string: "https://github.com/pyus13/github-menu-bar-app/releases/tag/v2.1.0")!,
+                        zipDownloadURL: URL(string: "https://github.com/pyus13/github-menu-bar-app/releases/download/v2.1.0/GitHubPRMenuBar-v2.1.0.zip"),
+                        zipAssetName: "GitHubPRMenuBar-v2.1.0.zip",
+                        checksumsDownloadURL: nil,
+                        publishedAt: Date()
+                    )
+                )
                 return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .inbox))
             }),
             ("setup", 480, 520, {
+                UpdateManager.shared.state = .idle
                 return AnyView(SetupView(
                     previewDetectedGH: DetectedGHCLISession(token: "gho_preview", host: "github.com", login: "pyus13"),
                     onSetupComplete: {}
                 ))
             }),
-            ("settings", 520, 480, {
+            ("settings", 520, 600, {
                 populateSampleData(into: store, settings: settings)
+                UpdateManager.shared.state = .upToDate(checkedAt: Date())
                 return AnyView(SettingsView(initialTab: .general))
             })
         ]

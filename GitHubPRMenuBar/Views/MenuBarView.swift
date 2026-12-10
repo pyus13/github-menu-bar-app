@@ -4,6 +4,7 @@ import AppKit
 struct MenuBarView: View {
     @ObservedObject var dataStore: PRDataStore
     @ObservedObject var settings: AppSettings
+    @ObservedObject var updateManager: UpdateManager = .shared
 
     @State private var selectedTab: PopoverTab
     @State private var searchText: String = ""
@@ -45,6 +46,9 @@ struct MenuBarView: View {
                 tabSegmentedControl
                 if isSearchVisible {
                     searchBar
+                }
+                if let updateRelease = updateManager.state.availableRelease {
+                    updateStrip(release: updateRelease)
                 }
                 if let error = dataStore.appError {
                     errorStrip(error)
@@ -113,6 +117,17 @@ struct MenuBarView: View {
                     openSettingsWindow()
                 }
                 .keyboardShortcut(",", modifiers: .command)
+
+                Button("Check for Updates…") {
+                    Task {
+                        await updateManager.checkForUpdates(manual: true)
+                        if case .upToDate = updateManager.state {
+                            openSettingsWindow(tab: .general)
+                        } else if case .error = updateManager.state {
+                            openSettingsWindow(tab: .general)
+                        }
+                    }
+                }
 
                 Button("Filter PRs…") {
                     withSearchToggle()
@@ -209,6 +224,76 @@ struct MenuBarView: View {
         .cornerRadius(6)
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+    }
+
+    // MARK: - Inline Update Strip
+
+    @ViewBuilder
+    private func updateStrip(release: AppReleaseInfo) -> some View {
+        HStack(spacing: 8) {
+            switch updateManager.state {
+            case .downloading:
+                ProgressView()
+                    .controlSize(.small)
+                Text("Downloading v\(release.version.description)…")
+                    .font(.caption)
+                    .foregroundColor(.primary)
+                Spacer(minLength: 4)
+            case .verifying:
+                ProgressView()
+                    .controlSize(.small)
+                Text("Verifying v\(release.version.description)…")
+                    .font(.caption)
+                    .foregroundColor(.primary)
+                Spacer(minLength: 4)
+            case .installing:
+                ProgressView()
+                    .controlSize(.small)
+                Text("Installing & relaunching…")
+                    .font(.caption)
+                    .foregroundColor(.primary)
+                Spacer(minLength: 4)
+            default:
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.caption)
+                    .foregroundColor(.accentColor)
+
+                Text("v\(release.version.description) available")
+                    .font(.caption)
+                    .fontWeight(.medium)
+                    .foregroundColor(.primary)
+                    .monospacedDigit()
+
+                Button("Notes") {
+                    NSWorkspace.shared.open(release.htmlURL)
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+
+                Spacer(minLength: 4)
+
+                Button("Update") {
+                    Task { await updateManager.installUpdate(release) }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button {
+                    updateManager.dismissUpdate(release)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss v\(release.version.description)")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.accentColor.opacity(0.09))
     }
 
     // MARK: - Inline State Strips (§6)

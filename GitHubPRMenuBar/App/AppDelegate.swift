@@ -53,6 +53,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             }
             PRDataStore.shared.startAutoRefresh()
         }
+
+        UpdateManager.shared.isPopoverOpenProvider = { [weak self] in
+            self?.popover?.isShown == true
+        }
+        UpdateManager.shared.startScheduledChecks()
     }
 
     // MARK: - Menu Bar & Popover
@@ -191,7 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 480),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 600),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -223,6 +228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     func applicationWillTerminate(_ notification: Notification) {
         PRDataStore.shared.stopAutoRefresh()
+        UpdateManager.shared.stopScheduledChecks()
     }
 }
 
