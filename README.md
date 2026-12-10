@@ -1,6 +1,8 @@
 <div align="center">
 
-<!-- APP_ICON_SLOT -->
+<p align="center">
+  <img src="docs/assets/icon.png" width="128" alt="GitHub PR Menu Bar icon" />
+</p>
 
 # GitHub PR Menu Bar
 
@@ -8,9 +10,9 @@
 Filter out bot noise, summarize reviews at a glance, and get notified only when a real person needs you.
 
 [![Build](https://github.com/pyus13/github-menu-bar-app/actions/workflows/ci.yml/badge.svg)](https://github.com/pyus13/github-menu-bar-app/actions/workflows/ci.yml)
-![macOS 13+](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)
-![SwiftUI](https://img.shields.io/badge/SwiftUI-Native-F05138?logo=swift&logoColor=white)
-[![Releases](https://img.shields.io/github/v/release/pyus13/github-menu-bar-app?label=Release)](https://github.com/pyus13/github-menu-bar-app/releases)
+![macOS 13+](https://img.shields.io/badge/macOS-13%2B-4338CA?logo=apple&logoColor=white)
+![SwiftUI](https://img.shields.io/badge/SwiftUI-Native-F97316?logo=swift&logoColor=white)
+[![Releases](https://img.shields.io/github/v/release/pyus13/github-menu-bar-app?label=Release&color=4338CA)](https://github.com/pyus13/github-menu-bar-app/releases)
 
 <br />
 
