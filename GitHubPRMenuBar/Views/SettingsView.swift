@@ -1,440 +1,656 @@
 import SwiftUI
+import AppKit
+
+enum SettingsTab: String, CaseIterable, Hashable, Identifiable {
+    case general = "General"
+    case notifications = "Notifications"
+    case accounts = "Accounts"
+    case bots = "Bots"
+    case advanced = "Advanced"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .general: return "gearshape"
+        case .notifications: return "bell"
+        case .accounts: return "person.crop.circle"
+        case .bots: return "cpu"
+        case .advanced: return "wrench.and.screwdriver"
+        }
+    }
+}
 
 struct SettingsView: View {
-    @State private var refreshInterval: Double = 5.0
-    @State private var overdueThreshold: Int = 3
-    @State private var maxOpenPRs: Int = 30
-    @State private var maxMergedPRs: Int = 20
-    @State private var successMessage: String?
-    @State private var errorMessage: String?
+    @ObservedObject var settings = AppSettings.shared
+    @ObservedObject var dataStore = PRDataStore.shared
+    @ObservedObject var classifier = BotClassifier.shared
+
+    @State private var selectedTab: SettingsTab
+
+    // Accounts & Repos state
+    @State private var accounts: [GitHubAccountAccess] = []
     @State private var repositories: [GitHubRepository] = []
-    @State private var selectedRepositories: Set<String> = []
-    @State private var isFetchingRepos: Bool = false
+    @State private var isLoadingRepos: Bool = false
     @State private var repoSearchText: String = ""
-    @State private var showDeviceAuth: Bool = false
-    @State private var enableDebugLogging: Bool = false
+    @State private var newWatchedRepo: String = ""
+    @State private var newPAT: String = ""
+    @State private var authStatusMessage: String?
+    @State private var detectedGH: DetectedGHCLISession?
+
+    // Bots state
+    @State private var botSearchText: String = ""
+    @State private var newBotLogin: String = ""
+
+    // Notifications state
+    @State private var testNotificationStatus: String?
+
+    // Advanced state
+    @State private var rateLimitText: String?
+    @State private var isCheckingRateLimit: Bool = false
     @State private var slackEnabled: Bool = false
     @State private var slackWebhookURL: String = ""
     @State private var slackNotifyOnlyMyPRs: Bool = true
-    @State private var isTestingSlack: Bool = false
     @State private var slackTestResult: String?
-    @State private var slackTestSuccess: Bool = false
-    @Environment(\.dismiss) var dismiss
+    @State private var isTestingSlack: Bool = false
+
+    init(initialTab: SettingsTab = .general) {
+        self._selectedTab = State(initialValue: initialTab)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("Settings")
-                .font(.title)
-                .bold()
-                .padding(.top, 20)
-                .padding(.bottom, 10)
+            // Native-style macOS Preferences tab bar with uniform icon frames
+            HStack(spacing: 4) {
+                ForEach(SettingsTab.allCases) { tab in
+                    Button {
+                        selectedTab = tab
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: tab.symbol)
+                                .imageScale(.large)
+                                .frame(width: 24, height: 24)
+                            Text(tab.rawValue)
+                                .font(.caption)
+                        }
+                        .foregroundColor(selectedTab == tab ? .primary : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(selectedTab == tab ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear))
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
 
             Divider()
 
-            ScrollView {
-                VStack(spacing: 20) {
-                    // Authentication Section
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Authentication")
-                    .font(.headline)
+            Group {
+                switch selectedTab {
+                case .general:
+                    generalTab
+                case .notifications:
+                    notificationsTab
+                case .accounts:
+                    accountsTab
+                case .bots:
+                    botsTab
+                case .advanced:
+                    advancedTab
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: 520, height: 480)
+        .onAppear {
+            settings.syncLaunchAtLoginState()
+            slackEnabled = SlackNotificationManager.shared.isEnabled()
+            slackWebhookURL = SlackNotificationManager.shared.getWebhookURL() ?? ""
+            slackNotifyOnlyMyPRs = SlackNotificationManager.shared.getNotifyOnlyMyPRs()
+            Task {
+                detectedGH = await GHCLIDetector.detect(host: settings.effectiveHost)
+            }
+        }
+    }
 
+    // MARK: - 1. General Tab
+
+    private var generalTab: some View {
+        Form {
+            Section("Startup & Menu Bar") {
+                Toggle("Launch at login", isOn: Binding(
+                    get: { settings.launchAtLogin },
+                    set: { settings.setLaunchAtLogin($0) }
+                ))
+
+                Toggle("Show unread count in menu bar", isOn: $settings.showMenuBarCount)
+            }
+
+            Section("Refresh & Pull Requests") {
+                Picker("Auto-refresh interval", selection: $settings.refreshIntervalMinutes) {
+                    Text("Every 1 minute").tag(1)
+                    Text("Every 2 minutes").tag(2)
+                    Text("Every 5 minutes").tag(5)
+                    Text("Every 10 minutes").tag(10)
+                    Text("Every 15 minutes").tag(15)
+                }
+                .onChange(of: settings.refreshIntervalMinutes) { _ in
+                    dataStore.updateRefreshInterval()
+                }
+
+                Stepper(value: $settings.waitingThresholdDays, in: 0...30) {
+                    HStack {
+                        Text("Highlight waiting PRs after")
+                        Spacer()
+                        Text(settings.waitingThresholdDays == 0 ? "Off" : "\(settings.waitingThresholdDays)d")
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+
+                Stepper(value: $settings.maxOpenPRs, in: 10...100, step: 10) {
+                    HStack {
+                        Text("Max open PRs")
+                        Spacer()
+                        Text("\(settings.maxOpenPRs)")
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+
+                Stepper(value: $settings.maxMergedPRs, in: 0...50, step: 10) {
+                    HStack {
+                        Text("Max recently merged PRs")
+                        Spacer()
+                        Text("\(settings.maxMergedPRs)")
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - 2. Notifications Tab
+
+    private var notificationsTab: some View {
+        Form {
+            Section {
+                Toggle("Enable native macOS notifications", isOn: $settings.notificationsEnabled)
+            }
+
+            Section("Human Activity (On by default)") {
+                Toggle("Human comments on your PR", isOn: $settings.notifyHumanComment)
+                Toggle("Replies in a thread you're in", isOn: $settings.notifyThreadReply)
+                Toggle("Review requested from you", isOn: $settings.notifyReviewRequested)
+                Toggle("Your PR is approved", isOn: $settings.notifyApproved)
+                Toggle("Changes requested on your PR", isOn: $settings.notifyChangesRequested)
+            }
+            .disabled(!settings.notificationsEnabled)
+
+            Section("Other Events (Off by default)") {
+                Toggle("CI checks failed on your PR", isOn: $settings.notifyCIFailed)
+                Toggle("Your PR was merged", isOn: $settings.notifyPRMerged)
+                Toggle("AI reviewer finished reviewing", isOn: $settings.notifyAIReviewFinished)
+            }
+            .disabled(!settings.notificationsEnabled)
+
+            Section("Quiet Hours") {
+                Toggle("Mute notifications during quiet hours", isOn: $settings.quietHoursEnabled)
+
+                if settings.quietHoursEnabled {
+                    HStack {
+                        Picker("From", selection: $settings.quietHoursStartHour) {
+                            ForEach(0..<24, id: \.self) { hour in
+                                Text(formatHour(hour)).tag(hour)
+                            }
+                        }
+                        Picker("To", selection: $settings.quietHoursEndHour) {
+                            ForEach(0..<24, id: \.self) { hour in
+                                Text(formatHour(hour)).tag(hour)
+                            }
+                        }
+                    }
+                }
+
+                Text("Events on the same PR within 2 minutes are coalesced into one notification. macOS Focus modes are always respected.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            .disabled(!settings.notificationsEnabled)
+
+            Section {
                 HStack {
+                    Button("Send test notification") {
+                        Task {
+                            let ok = await NotificationManager.shared.sendTestNotification()
+                            await MainActor.run {
+                                testNotificationStatus = ok
+                                    ? "Test notification sent."
+                                    : "Notifications aren't authorized. Enable them in System Settings › Notifications."
+                            }
+                        }
+                    }
+
+                    if let testNotificationStatus {
+                        Text(testNotificationStatus)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - 3. Accounts & Repos Tab
+
+    private var accountsTab: some View {
+        Form {
+            Section("Signed-in Account") {
+                HStack(spacing: 10) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundColor(.green)
-                    Text("Signed in with GitHub Device Flow")
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(dataStore.currentUser.map { "@\($0.login)" } ?? "Signed in")
+                            .font(.body)
+                            .fontWeight(.medium)
+                        Text("\(settings.authMethod.displayName) · \(settings.effectiveHost)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+
                     Spacer()
-                    Button("Sign Out") {
+
+                    Button("Sign Out", role: .destructive) {
                         signOut()
                     }
-                    .buttonStyle(.borderless)
-                    .foregroundColor(.red)
-                }
-                .padding(.vertical, 8)
-
-                Button("Re-authenticate") {
-                    showDeviceAuth = true
-                }
-                .buttonStyle(.bordered)
-                .font(.caption)
-            }
-
-            // Refresh Interval Section
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Auto-refresh Interval")
-                    .font(.headline)
-
-                HStack {
-                    Slider(value: $refreshInterval, in: 1...60, step: 1)
-                        .frame(width: 300)
-
-                    Text("\(Int(refreshInterval)) min")
-                        .frame(width: 60, alignment: .leading)
-                        .foregroundColor(.secondary)
                 }
 
-                Text("How often to automatically fetch new PRs")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            // Overdue Threshold Section
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Review Overdue Threshold")
-                    .font(.headline)
-
-                HStack {
-                    Stepper(value: $overdueThreshold, in: 0...30, step: 1) {
-                        Text("Mark PRs overdue after")
+                if let gh = detectedGH {
+                    Button("Refresh token from GitHub CLI\(gh.login.map { " (@\($0))" } ?? "")") {
+                        TokenManager.shared.saveToken(gh.token)
+                        settings.authMethod = .ghCLI
+                        GitHubAPIClient.shared.clearCache()
+                        authStatusMessage = "Updated token from GitHub CLI."
+                        Task { await dataStore.refresh(manual: true) }
                     }
-
-                    Text("\(overdueThreshold) days")
-                        .frame(width: 60, alignment: .leading)
-                        .foregroundColor(.secondary)
+                    .font(.caption)
                 }
 
-                Text("Set to 0 to disable overdue flagging")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                HStack(spacing: 8) {
+                    SecureField("Replace with Personal Access Token…", text: $newPAT)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Update") {
+                        updatePAT()
+                    }
+                    .disabled(newPAT.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                TextField("GitHub Enterprise host (blank for github.com)", text: $settings.enterpriseHost)
+
+                if let authStatusMessage {
+                    Text(authStatusMessage)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
             }
 
-            // PR Limits Section
-            VStack(alignment: .leading, spacing: 8) {
-                Text("PR Limits (Reduce to Lower API Usage)")
-                    .font(.headline)
-
+            Section("Repository Access & Filters") {
                 HStack {
-                    Stepper(value: $maxOpenPRs, in: 10...100, step: 10) {
-                        Text("Max open PRs to fetch")
+                    Button(isLoadingRepos ? "Loading…" : "Scan Accessible Repos") {
+                        loadRepositories()
                     }
-
-                    Text("\(maxOpenPRs)")
-                        .frame(width: 60, alignment: .leading)
-                        .foregroundColor(.secondary)
-                }
-
-                HStack {
-                    Stepper(value: $maxMergedPRs, in: 0...50, step: 10) {
-                        Text("Max merged PRs to fetch")
-                    }
-
-                    Text("\(maxMergedPRs)")
-                        .frame(width: 60, alignment: .leading)
-                        .foregroundColor(.secondary)
-                }
-
-                // Estimate: 3 base + reviews for assigned PRs + checks for authored PRs
-                let estimatedAuthored = Int(Double(maxOpenPRs) * 0.3)
-                let estimatedAssigned = Int(Double(maxOpenPRs) * 0.4) // Rough estimate of assigned PRs
-                let estimatedAPICalls = 3 + estimatedAssigned + (estimatedAuthored * 2)
-                Text("Estimated API calls per refresh: ~\(estimatedAPICalls)")
-                    .font(.caption)
-                    .foregroundColor(.orange)
-                Text("(Only fetches reviews for assigned PRs & checks for authored PRs)")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            // Repository Filter Section
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Repository Filter (Optional)")
-                        .font(.headline)
+                    .disabled(isLoadingRepos)
 
                     Spacer()
 
-                    Button(isFetchingRepos ? "Loading..." : "Fetch Repos") {
-                        fetchRepositories()
+                    Button("Add access on GitHub") {
+                        if let url = URL(string: "\(settings.webBaseURL)/settings/connections/applications") {
+                            NSWorkspace.shared.open(url)
+                        }
                     }
-                    .disabled(isFetchingRepos)
+                    .buttonStyle(.link)
                     .font(.caption)
                 }
 
-                Text("Filter PRs to specific repositories to reduce API calls")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-
-                if !repositories.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        // Search box
-                        TextField("Search repositories...", text: $repoSearchText)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 400)
-
-                        // Select All / Deselect All
+                if !accounts.isEmpty {
+                    ForEach(accounts) { account in
                         HStack {
-                            Button("Select All") {
-                                selectedRepositories = Set(filteredRepositories.map { $0.fullName })
-                            }
-                            .font(.caption)
-
-                            Button("Deselect All") {
-                                selectedRepositories.removeAll()
-                            }
-                            .font(.caption)
-
+                            Text(account.login)
+                                .font(.callout)
                             Spacer()
-
-                            Text("\(selectedRepositories.count) selected")
+                            Text("\(account.repoCount) repos")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
+                                .monospacedDigit()
                         }
+                    }
+                }
 
-                        // Scrollable list of repositories
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 2) {
-                                ForEach(filteredRepositories) { repo in
-                                    Toggle(isOn: Binding(
-                                        get: { selectedRepositories.contains(repo.fullName) },
-                                        set: { isSelected in
-                                            if isSelected {
-                                                selectedRepositories.insert(repo.fullName)
-                                            } else {
-                                                selectedRepositories.remove(repo.fullName)
-                                            }
-                                        }
-                                    )) {
-                                        Text(repo.fullName)
-                                            .font(.system(size: 11))
+                if !repositories.isEmpty {
+                    TextField("Search repositories…", text: $repoSearchText)
+                        .textFieldStyle(.roundedBorder)
+
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(filteredRepositories) { repo in
+                                HStack(spacing: 8) {
+                                    Text(repo.fullName)
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                    if repo.isPrivate {
+                                        Image(systemName: "lock.fill")
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
                                     }
-                                    .toggleStyle(.checkbox)
+                                    Spacer()
+
+                                    Picker("", selection: repoFilterBinding(for: repo.fullName)) {
+                                        Text("Default").tag(RepoFilterMode.normal)
+                                        Text("Include").tag(RepoFilterMode.included)
+                                        Text("Exclude").tag(RepoFilterMode.excluded)
+                                    }
+                                    .pickerStyle(.segmented)
+                                    .labelsHidden()
+                                    .frame(width: 170)
                                 }
                             }
                         }
-                        .frame(height: 150)
-                        .border(Color.gray.opacity(0.3))
+                    }
+                    .frame(height: 120)
 
-                        Text("Leave all unchecked to fetch PRs from all repositories")
+                    HStack {
+                        Text("\(settings.includedRepositories.count) included · \(settings.excludedRepositories.count) excluded")
                             .font(.caption)
                             .foregroundColor(.secondary)
+                            .monospacedDigit()
+                        Spacer()
+                        Button("Clear filters") {
+                            settings.includedRepositories.removeAll()
+                            settings.excludedRepositories.removeAll()
+                            Task { await dataStore.refresh(manual: true) }
+                        }
+                        .font(.caption)
+                        .buttonStyle(.link)
                     }
                 }
             }
 
-            // Debug Logging Section
+            Section("Watched Public Repositories") {
+                HStack(spacing: 8) {
+                    TextField("https://github.com/owner/repo or owner/repo", text: $newWatchedRepo)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Add") {
+                        if settings.addWatchedPublicRepo(newWatchedRepo) != nil {
+                            newWatchedRepo = ""
+                            Task { await dataStore.refresh(manual: true) }
+                        }
+                    }
+                    .disabled(newWatchedRepo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                ForEach(settings.watchedPublicRepositories, id: \.self) { repo in
+                    HStack {
+                        Image(systemName: "globe")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Text(repo)
+                            .font(.callout)
+                        Spacer()
+                        Button(role: .destructive) {
+                            settings.removeWatchedPublicRepo(repo)
+                            Task { await dataStore.refresh(manual: true) }
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - 4. Bots Tab (§4 & §8)
+
+    private var botsTab: some View {
+        VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Debug Logging")
-                    .font(.headline)
-
-                Toggle("Write debug logs to Desktop", isOn: $enableDebugLogging)
-
-                Text("When enabled, logs are written to ~/Desktop/GitHubPRMenuBar-debug.log")
+                Text("Classify accounts into Humans (Inbox & notifications), AI Reviewers (collapsed in summary), or Automation (hidden by default).")
                     .font(.caption)
                     .foregroundColor(.secondary)
-            }
 
-            // Slack Notifications Section
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Slack Notifications")
-                    .font(.headline)
+                HStack(spacing: 8) {
+                    TextField("Search logins seen in the last 30 days…", text: $botSearchText)
+                        .textFieldStyle(.roundedBorder)
 
-                Toggle("Enable overdue PR notifications", isOn: $slackEnabled)
-
-                if slackEnabled {
-                    Toggle("Only notify for PRs I created or am assigned to", isOn: $slackNotifyOnlyMyPRs)
-                        .padding(.leading, 20)
-                        .help("Reduces duplicate notifications when multiple team members use this app")
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Slack Webhook URL")
-                            .font(.subheadline)
-
-                        HStack {
-                            SecureField("https://hooks.slack.com/services/...", text: $slackWebhookURL)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 350)
-
-                            Button(isTestingSlack ? "Testing..." : "Test") {
-                                testSlackConnection()
-                            }
-                            .disabled(slackWebhookURL.isEmpty || isTestingSlack)
-                        }
-
-                        if let testResult = slackTestResult {
-                            Text(testResult)
-                                .font(.caption)
-                                .foregroundColor(slackTestSuccess ? .green : .red)
-                        }
-
-                        Text("Get webhook URL from: Slack → Apps → Incoming Webhooks")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-
-                        Text("Notifications sent Mon-Thu at 9 AM until PR is approved")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                    Button("Reset Defaults") {
+                        classifier.resetDefaults()
                     }
-                    .padding(.leading, 20)
+                    .font(.caption)
+                }
+
+                HStack(spacing: 8) {
+                    TextField("Add GitHub login (e.g. my-ci-bot)", text: $newBotLogin)
+                        .textFieldStyle(.roundedBorder)
+
+                    Button("Add as Automation") {
+                        let login = newBotLogin.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !login.isEmpty else { return }
+                        classifier.setClassification(.automation, for: login)
+                        newBotLogin = ""
+                    }
+                    .disabled(newBotLogin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-                }
-                .padding(.horizontal, 30)
-                .padding(.top, 20)
-            }
-
-            Spacer()
-
-            if let success = successMessage {
-                Text(success)
-                    .font(.caption)
-                    .foregroundColor(.green)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 30)
-            }
-
-            if let error = errorMessage {
-                Text(error)
-                    .font(.caption)
-                    .foregroundColor(.red)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 30)
-            }
+            .padding(16)
 
             Divider()
 
-            HStack(spacing: 12) {
-                Button("Cancel") {
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
+            List(filteredKnownLogins) { record in
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(record.login)
+                            .font(.callout)
+                            .fontWeight(.medium)
+                        if record.lastSeenAt > Date.distantPast {
+                            Text("Seen \(PRItemView.shortRelativeTime(from: record.lastSeenAt)) ago")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                                .monospacedDigit()
+                        } else {
+                            Text("Built-in default")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
 
-                Button("Save") {
-                    saveSettings()
+                    Spacer()
+
+                    Picker("", selection: Binding(
+                        get: { classifier.classify(login: record.login, typeName: record.typeName) },
+                        set: { classifier.setClassification($0, for: record.login, typeName: record.typeName) }
+                    )) {
+                        ForEach(AuthorClassification.allCases) { cls in
+                            Text(cls.displayName).tag(cls)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 240)
                 }
-                .keyboardShortcut(.defaultAction)
-            }
-            .padding(.horizontal, 30)
-            .padding(.bottom, 20)
-        }
-        .frame(width: 500, height: 700)
-        .onAppear {
-            loadSettings()
-        }
-        .sheet(isPresented: $showDeviceAuth) {
-            DeviceAuthView {
-                // Refresh data after auth
-                Task {
-                    await PRDataStore.shared.refresh()
-                }
+                .padding(.vertical, 2)
             }
         }
+    }
+
+    // MARK: - 5. Advanced Tab (§8)
+
+    private var advancedTab: some View {
+        Form {
+            Section("GitHub API Rate Limit") {
+                HStack {
+                    Button(isCheckingRateLimit ? "Checking…" : "Check Rate Limit") {
+                        checkRateLimit()
+                    }
+                    .disabled(isCheckingRateLimit)
+
+                    Spacer()
+
+                    if let rateLimitText {
+                        Text(rateLimitText)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+
+            Section("Diagnostics") {
+                Toggle("Write debug logs", isOn: $settings.enableDebugLogging)
+
+                HStack {
+                    Text(AppLogger.logFileURL.path)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("Open Logs Folder") {
+                        try? FileManager.default.createDirectory(at: AppLogger.logsDirectory, withIntermediateDirectories: true)
+                        NSWorkspace.shared.open(AppLogger.logsDirectory)
+                    }
+                    .font(.caption)
+                }
+            }
+
+            Section("Optional Slack Webhook (Off by default)") {
+                Toggle("Send Mon–Thu 9 AM overdue PR alerts to Slack", isOn: $slackEnabled)
+                    .onChange(of: slackEnabled) { value in
+                        SlackNotificationManager.shared.setEnabled(value)
+                    }
+
+                if slackEnabled {
+                    Toggle("Only notify for PRs I created or am requested on", isOn: $slackNotifyOnlyMyPRs)
+                        .onChange(of: slackNotifyOnlyMyPRs) { value in
+                            SlackNotificationManager.shared.setNotifyOnlyMyPRs(value)
+                        }
+
+                    HStack {
+                        SecureField("https://hooks.slack.com/services/…", text: $slackWebhookURL)
+                            .textFieldStyle(.roundedBorder)
+
+                        Button(isTestingSlack ? "Testing…" : "Test") {
+                            testSlack()
+                        }
+                        .disabled(slackWebhookURL.isEmpty || isTestingSlack)
+                    }
+
+                    if let slackTestResult {
+                        Text(slackTestResult)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: - Helpers
+
+    private enum RepoFilterMode: Hashable {
+        case normal, included, excluded
+    }
+
+    private func repoFilterBinding(for fullName: String) -> Binding<RepoFilterMode> {
+        Binding(
+            get: {
+                if settings.includedRepositories.contains(fullName) { return .included }
+                if settings.excludedRepositories.contains(fullName) { return .excluded }
+                return .normal
+            },
+            set: { mode in
+                settings.includedRepositories.remove(fullName)
+                settings.excludedRepositories.remove(fullName)
+                switch mode {
+                case .included: settings.includedRepositories.insert(fullName)
+                case .excluded: settings.excludedRepositories.insert(fullName)
+                case .normal: break
+                }
+                Task { await dataStore.refresh(manual: true) }
+            }
+        )
     }
 
     private var filteredRepositories: [GitHubRepository] {
-        if repoSearchText.isEmpty {
-            return repositories
-        }
-        return repositories.filter {
-            $0.fullName.lowercased().contains(repoSearchText.lowercased())
-        }
+        guard !repoSearchText.isEmpty else { return repositories }
+        let q = repoSearchText.lowercased()
+        return repositories.filter { $0.fullName.lowercased().contains(q) }
     }
 
-    private func fetchRepositories() {
-        isFetchingRepos = true
-        errorMessage = nil
+    private var filteredKnownLogins: [SeenAuthorRecord] {
+        let all = classifier.allKnownLogins()
+        let trimmed = botSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return all }
+        return all.filter { $0.login.lowercased().contains(trimmed) }
+    }
 
+    private func formatHour(_ hour: Int) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "h a"
+        var comps = DateComponents()
+        comps.hour = hour
+        let date = Calendar.current.date(from: comps) ?? Date()
+        return formatter.string(from: date)
+    }
+
+    private func loadRepositories() {
+        isLoadingRepos = true
         Task {
             do {
-                print("📦 Fetching repositories...")
-                let repos = try await GitHubAPIClient.shared.fetchRepositories()
-                print("✅ Fetched \(repos.count) repositories")
+                let result = try await GitHubAPIClient.shared.fetchAccountAccessSummaries()
                 await MainActor.run {
-                    repositories = repos
-                    isFetchingRepos = false
-                }
-            } catch let apiError as GitHubAPIError {
-                print("❌ Repository fetch failed: \(apiError)")
-                await MainActor.run {
-                    isFetchingRepos = false
-                    switch apiError {
-                    case .unauthorized:
-                        errorMessage = "Authentication failed. Please check your credentials."
-                    case .rateLimitExceeded:
-                        errorMessage = "Rate limit exceeded. Please try again later."
-                    default:
-                        errorMessage = "Failed to fetch repositories: \(apiError)"
-                    }
+                    accounts = result.accounts
+                    repositories = result.repositories
+                    isLoadingRepos = false
                 }
             } catch {
-                print("❌ Repository fetch failed: \(error)")
                 await MainActor.run {
-                    isFetchingRepos = false
-                    errorMessage = "Failed to fetch repositories: \(error.localizedDescription)"
+                    isLoadingRepos = false
+                    authStatusMessage = "Couldn't load repositories: \(error.localizedDescription)"
                 }
             }
         }
     }
 
-    private func loadSettings() {
-        // Load refresh interval
-        let interval = UserDefaults.standard.double(forKey: "refreshInterval")
-        refreshInterval = interval > 0 ? interval / 60 : 5.0
+    private func updatePAT() {
+        let trimmed = newPAT.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        TokenManager.shared.saveToken(trimmed)
+        settings.authMethod = .personalAccessToken
+        GitHubAPIClient.shared.clearCache()
+        newPAT = ""
 
-        // Load overdue threshold
-        let threshold = UserDefaults.standard.integer(forKey: "overdueThresholdDays")
-        overdueThreshold = threshold > 0 ? threshold : 3
-
-        // Load PR limits
-        let openLimit = UserDefaults.standard.integer(forKey: "maxOpenPRs")
-        maxOpenPRs = openLimit > 0 ? openLimit : 30
-
-        let mergedLimit = UserDefaults.standard.integer(forKey: "maxMergedPRs")
-        maxMergedPRs = mergedLimit >= 0 ? mergedLimit : 20
-
-        // Load selected repositories
-        if let repos = UserDefaults.standard.array(forKey: "selectedRepositories") as? [String] {
-            selectedRepositories = Set(repos)
-        }
-
-        // Load debug logging preference
-        enableDebugLogging = UserDefaults.standard.bool(forKey: "enableDebugLogging")
-
-        // Load Slack settings
-        slackEnabled = SlackNotificationManager.shared.isEnabled()
-        slackWebhookURL = SlackNotificationManager.shared.getWebhookURL() ?? ""
-        slackNotifyOnlyMyPRs = SlackNotificationManager.shared.getNotifyOnlyMyPRs()
-    }
-
-    private func saveSettings() {
-        // Save settings
-        saveRefreshInterval()
-
-        successMessage = "Settings saved successfully!"
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            dismiss()
-        }
-    }
-
-    private func saveRefreshInterval() {
-        let intervalInSeconds = refreshInterval * 60
-        PRDataStore.shared.updateRefreshInterval(intervalInSeconds)
-
-        // Check if threshold changed (reset notification state if so)
-        let currentThreshold = UserDefaults.standard.integer(forKey: "overdueThresholdDays")
-        if currentThreshold != overdueThreshold {
-            SlackNotificationManager.shared.resetNotificationState()
-        }
-
-        // Save overdue threshold
-        UserDefaults.standard.set(overdueThreshold, forKey: "overdueThresholdDays")
-
-        // Save PR limits
-        UserDefaults.standard.set(maxOpenPRs, forKey: "maxOpenPRs")
-        UserDefaults.standard.set(maxMergedPRs, forKey: "maxMergedPRs")
-
-        // Save selected repositories
-        UserDefaults.standard.set(Array(selectedRepositories), forKey: "selectedRepositories")
-
-        // Save debug logging preference
-        UserDefaults.standard.set(enableDebugLogging, forKey: "enableDebugLogging")
-
-        // Save Slack settings
-        SlackNotificationManager.shared.setEnabled(slackEnabled)
-        SlackNotificationManager.shared.setNotifyOnlyMyPRs(slackNotifyOnlyMyPRs)
-        if !slackWebhookURL.isEmpty && slackEnabled {
-            let saved = SlackNotificationManager.shared.saveWebhookURL(slackWebhookURL)
-            if !saved {
-                errorMessage = "Invalid webhook URL. Must start with https://hooks.slack.com/services/"
+        Task {
+            if let user = await GitHubAPIClient.shared.validateToken() {
+                await MainActor.run {
+                    authStatusMessage = "Signed in as @\(user.login)."
+                }
+                await dataStore.refresh(manual: true)
+            } else {
+                await MainActor.run {
+                    authStatusMessage = "Token validation failed."
+                }
             }
         }
     }
@@ -442,36 +658,50 @@ struct SettingsView: View {
     private func signOut() {
         GitHubOAuthManager.shared.clearTokens()
         TokenManager.shared.deleteToken()
-        UserDefaults.standard.removeObject(forKey: "authType")
-
-        // Terminate app to show setup window again
-        NSApplication.shared.terminate(nil)
+        GitHubAPIClient.shared.clearCache()
+        dataStore.stopAutoRefresh()
+        dataStore.resetAllData()
+        settings.hasCompletedSetup = false
+        NotificationCenter.default.post(name: NSNotification.Name("OpenSetupWindow"), object: nil)
     }
 
-    private func testSlackConnection() {
+    private func checkRateLimit() {
+        isCheckingRateLimit = true
+        Task {
+            do {
+                let status = try await GitHubAPIClient.shared.getRateLimitStatus()
+                let formatter = DateFormatter()
+                formatter.timeStyle = .short
+                await MainActor.run {
+                    rateLimitText = "GraphQL \(status.graphQLRemaining)/\(status.graphQLLimit) · Core \(status.coreRemaining)/\(status.coreLimit) (resets \(formatter.string(from: status.graphQLReset)))"
+                    isCheckingRateLimit = false
+                }
+            } catch {
+                await MainActor.run {
+                    rateLimitText = "Failed to check rate limit."
+                    isCheckingRateLimit = false
+                }
+            }
+        }
+    }
+
+    private func testSlack() {
         isTestingSlack = true
         slackTestResult = nil
-
-        // Save the webhook URL first
-        let saved = SlackNotificationManager.shared.saveWebhookURL(slackWebhookURL)
-        if !saved {
+        guard SlackNotificationManager.shared.saveWebhookURL(slackWebhookURL) else {
             isTestingSlack = false
-            slackTestResult = "❌ Invalid webhook URL format"
-            slackTestSuccess = false
+            slackTestResult = "Webhook URL must start with https://hooks.slack.com/services/"
             return
         }
-
         Task {
             let result = await SlackNotificationManager.shared.testConnection()
             await MainActor.run {
                 isTestingSlack = false
                 switch result {
                 case .success:
-                    slackTestResult = "✅ Connection successful!"
-                    slackTestSuccess = true
-                case .failure(let error):
-                    slackTestResult = "❌ \(error.localizedDescription)"
-                    slackTestSuccess = false
+                    slackTestResult = "Connection successful."
+                case .failure(let err):
+                    slackTestResult = err.localizedDescription
                 }
             }
         }

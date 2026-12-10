@@ -1,35 +1,73 @@
 import Foundation
 import Combine
 
-class PRDataStore: ObservableObject {
+private struct CachedPRSnapshot: Codable {
+    let savedAt: Date
+    let viewer: GitHubUser?
+    let pullRequests: [PullRequest]
+}
+
+@MainActor
+final class PRDataStore: ObservableObject {
     static let shared = PRDataStore()
 
-    @Published var groupedPRs: [PRGroup: [PullRequest]] = [:]
-    @Published var isLoading: Bool = false
-    @Published var error: String?
+    @Published var currentUser: GitHubUser?
+    @Published var allPRs: [PullRequest] = []
+    @Published var inboxItems: [InboxItem] = []
+    @Published var inboxThreads: [InboxThreadGroup] = []
+    @Published var reviewPRs: [PullRequest] = []
+    @Published var mineGroupedPRs: [PRGroup: [PullRequest]] = [:]
+    @Published var summariesByPRId: [Int: PRReviewSummary] = [:]
+    @Published var proseSummariesByPRId: [Int: String] = [:]
+    @Published var summarizingPRIds: Set<Int> = []
+
+    @Published var isInitialLoading: Bool = false
+    @Published var isRefreshing: Bool = false
+    @Published var appError: AppError?
+    @Published var failedRepos: [String] = []
     @Published var lastRefreshTime: Date?
-    @Published var hasOverduePRs: Bool = false
+    @Published var unreadInboxCount: Int = 0
+    @Published var totalHiddenBotsCount: Int = 0
 
     private var refreshTimer: Timer?
-    private var refreshInterval: TimeInterval {
-        UserDefaults.standard.double(forKey: "refreshInterval").isZero ? 300 : UserDefaults.standard.double(forKey: "refreshInterval")
+    private var rateLimitBackoffUntil: Date?
+    private var hasSeededNotifications = false
+    private var seenNotificationEventIds: Set<String> = []
+    private var previousCheckStatusByPRId: [Int: CheckStatus] = [:]
+    private var previousMergedPRIds: Set<Int> = []
+    private var cancellables = Set<AnyCancellable>()
+
+    private var cacheFileURL: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base
+            .appendingPathComponent("GitHubPRMenuBar", isDirectory: true)
+            .appendingPathComponent("pr-cache.json")
     }
 
     private init() {
-        initializeGroups()
+        for group in PRGroup.allCases {
+            mineGroupedPRs[group] = []
+        }
+        loadCache()
+
+        // Recompute derived views immediately whenever bot classifications change
+        BotClassifier.shared.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.recomputeDerivedState()
+            }
+            .store(in: &cancellables)
     }
 
-    private func initializeGroups() {
-        for group in PRGroup.allCases {
-            groupedPRs[group] = []
-        }
-    }
+    // MARK: - Auto Refresh
 
     func startAutoRefresh() {
         stopAutoRefresh()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: refreshInterval, repeats: true) { [weak self] _ in
-            Task {
-                await self?.refresh()
+        let interval = AppSettings.shared.refreshIntervalSeconds
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                await self?.refresh(manual: false)
             }
         }
     }
@@ -39,247 +77,528 @@ class PRDataStore: ObservableObject {
         refreshTimer = nil
     }
 
-    func updateRefreshInterval(_ interval: TimeInterval) {
-        UserDefaults.standard.set(interval, forKey: "refreshInterval")
+    func updateRefreshInterval() {
         startAutoRefresh()
     }
 
-    func refresh() async {
-        await MainActor.run {
-            isLoading = true
-            error = nil
+    // MARK: - Refresh
+
+    func refresh(manual: Bool = true) async {
+        // Respect rate-limit backoff automatically (spec §6)
+        if !manual, let backoff = rateLimitBackoffUntil, Date() < backoff {
+            AppLogger.log("Skipping scheduled refresh until rate limit resets at \(backoff)", category: "Store")
+            return
+        }
+
+        if allPRs.isEmpty && lastRefreshTime == nil {
+            isInitialLoading = true
+        } else {
+            isRefreshing = true
+        }
+
+        if manual {
+            appError = nil
         }
 
         do {
-            let prs = try await GitHubAPIClient.shared.fetchPullRequests()
-            let grouped = groupPullRequests(prs)
+            let result = try await GitHubAPIClient.shared.fetchPullRequests()
+            rateLimitBackoffUntil = nil
 
-            await MainActor.run {
-                self.groupedPRs = grouped
-                self.lastRefreshTime = Date()
-                self.isLoading = false
+            self.currentUser = result.viewer
+            self.allPRs = result.pullRequests
+            self.failedRepos = result.failedRepos
+            self.lastRefreshTime = Date()
+            self.appError = nil
+            self.isInitialLoading = false
+            self.isRefreshing = false
 
-                // Check if there are any overdue PRs
-                self.hasOverduePRs = prs.contains { $0.isOverdue }
-            }
+            recordSeenAuthors(from: result.pullRequests)
+            recomputeDerivedState()
+            saveCache()
+            processNotifications(for: result.pullRequests, inbox: self.inboxItems)
 
-            // Check for newly overdue PRs and send Slack notifications
+            // Optional Slack webhook extra (Settings › Advanced)
             if SlackNotificationManager.shared.isEnabled() {
-                await checkAndNotifyOverduePRs(prs)
+                await checkAndNotifySlack(result.pullRequests)
             }
         } catch let apiError as GitHubAPIError {
-            await MainActor.run {
-                self.isLoading = false
-                switch apiError {
-                case .unauthorized:
-                    print("❌ PRDataStore: Unauthorized - token invalid or expired")
-                    self.error = "Invalid or expired token. Please update your token in settings."
-                case .rateLimitExceeded:
-                    print("❌ PRDataStore: Rate limit exceeded")
-                    self.error = "GitHub API rate limit exceeded. Please try again later."
-                case .noToken:
-                    print("❌ PRDataStore: No token found")
-                    self.error = "No token found. Please configure your token in settings."
-                case .networkError(let error):
-                    print("❌ PRDataStore: Network error - \(error.localizedDescription)")
-                    self.error = "Network error: \(error.localizedDescription)"
-                case .decodingError(let error):
-                    print("❌ PRDataStore: Decoding error - \(error)")
-                    self.error = "Failed to parse GitHub response. Please try again."
-                case .invalidURL:
-                    print("❌ PRDataStore: Invalid URL")
-                    self.error = "Invalid API URL."
-                case .unknown:
-                    print("❌ PRDataStore: Unknown error")
-                    self.error = "An unknown error occurred. Please try again."
-                }
+            self.isInitialLoading = false
+            self.isRefreshing = false
+            switch apiError {
+            case .offline:
+                self.appError = .offline(lastUpdated: self.lastRefreshTime)
+            case .unauthorized:
+                self.appError = .unauthorized
+            case .noToken:
+                self.appError = .noToken
+            case .rateLimitExceeded(let resetAt):
+                let resume = resetAt ?? Date().addingTimeInterval(60 * 15)
+                self.rateLimitBackoffUntil = resume
+                self.appError = .rateLimited(resetAt: resume)
+            case .networkError(let err):
+                self.appError = .network(err.localizedDescription)
+            case .decodingError(let err):
+                self.appError = .decoding(err.localizedDescription)
+            case .graphQLErrors(let msgs):
+                self.appError = .network(msgs.first ?? "GitHub GraphQL error")
+            case .invalidURL:
+                self.appError = .invalidConfiguration("Invalid GitHub host URL. Check Settings › Accounts & Repos.")
+            case .unknown(let msg):
+                self.appError = .network(msg)
             }
         } catch {
-            print("❌ PRDataStore: Unexpected error - \(error)")
-            await MainActor.run {
-                self.isLoading = false
-                self.error = "Failed to fetch PRs: \(error.localizedDescription)"
-            }
+            self.isInitialLoading = false
+            self.isRefreshing = false
+            self.appError = .network(error.localizedDescription)
         }
     }
 
-    private func checkAndNotifyOverduePRs(_ prs: [PullRequest]) async {
-        // Filter for overdue and open PRs
-        let overduePRs = prs.filter { $0.isOverdue && $0.state == "open" }
+    // MARK: - Derived State (Inbox, Review, Mine, Summaries)
 
-        guard !overduePRs.isEmpty else {
-            return
-        }
+    func recomputeDerivedState() {
+        let settings = AppSettings.shared
+        let classifier = BotClassifier.shared
+        let currentLogin = currentUser?.login
+        let currentLoginLower = currentLogin?.lowercased()
+        let muted = settings.mutedPRIds
+        let readIds = settings.readActivityIds
 
-        // Check if we have any PRs that need notification
-        let unnotifiedPRs = overduePRs.filter { pr in
-            let notifiedPRs = SlackNotificationManager.shared.loadNotifiedPRsForCheck()
-            return notifiedPRs[pr.id] == nil
-        }
-
-        if !unnotifiedPRs.isEmpty {
-            let calendar = Calendar.current
-            let now = Date()
-            let weekday = calendar.component(.weekday, from: now)
-            let hour = calendar.component(.hour, from: now)
-            let dayName = calendar.weekdaySymbols[weekday - 1]
-
-            if weekday < 2 || weekday > 5 {
-                print("⏸️  Slack notifications skipped: Weekend (\(dayName)). Will send Mon-Thu at 9 AM.")
-            } else if hour != 9 || calendar.component(.minute, from: now) >= 10 {
-                let formatter = DateFormatter()
-                formatter.timeStyle = .short
-                print("⏸️  Slack notifications skipped: Outside notification window (current: \(formatter.string(from: now))). Will send Mon-Thu at 9:00 AM.")
-            }
-        }
-
-        for pr in overduePRs {
-            // Check if we should notify about this PR (checks both time and notification history)
-            if SlackNotificationManager.shared.shouldNotify(for: pr) {
-                do {
-                    try await SlackNotificationManager.shared.sendOverdueNotification(for: pr)
-                    SlackNotificationManager.shared.markAsNotified(prId: pr.id)
-                    print("✅ Sent Slack notification for PR #\(pr.number): \(pr.title)")
-                } catch {
-                    print("❌ Failed to send Slack notification for PR #\(pr.number): \(error.localizedDescription)")
-                }
-            }
-        }
-
-        // Clean up notification records for PRs that no longer exist
-        let validPRIds = prs.map { $0.id }
-        SlackNotificationManager.shared.cleanupOldRecords(validPRIds: validPRIds)
-    }
-
-    private func groupPullRequests(_ prs: [PullRequest]) -> [PRGroup: [PullRequest]] {
-        var grouped: [PRGroup: [PullRequest]] = [:]
-
-        // Initialize all groups
+        var newSummaries: [Int: PRReviewSummary] = [:]
+        var hiddenBotTotal = 0
+        var newInbox: [InboxItem] = []
+        var newReviewPRs: [PullRequest] = []
+        var newMineGroups: [PRGroup: [PullRequest]] = [:]
         for group in PRGroup.allCases {
-            grouped[group] = []
+            newMineGroups[group] = []
         }
 
-        var notGrouped: [PullRequest] = []
+        for pr in allPRs {
+            let summary = ReviewSummarizer.summarize(
+                pr: pr,
+                currentUserLogin: currentLogin,
+                classifier: classifier,
+                readActivityIds: readIds
+            )
+            newSummaries[pr.id] = summary
+            hiddenBotTotal += summary.hiddenBotComments.count
 
-        for pr in prs {
-            // Drafts
-            if pr.draft {
-                grouped[.drafts, default: []].append(pr)
-                continue
+            // 1. Build Inbox items (human activity only, newest first, excluding self-actions & muted PRs)
+            if !muted.contains(pr.id) {
+                newInbox.append(contentsOf: extractHumanInboxItems(from: pr, currentLoginLower: currentLoginLower, classifier: classifier))
             }
 
-            // Merged PRs
-            if pr.state == "closed" && pr.mergedAt != nil {
-                grouped[.mergingAndMerged, default: []].append(pr)
-                continue
-            }
-
-            // PRs authored by current user
-            if pr.isAuthoredByCurrentUser {
-                grouped[.waitingForReviewers, default: []].append(pr)
-            } else {
-                // PRs where current user is a reviewer
-                if pr.isAssignedToCurrentUser {
-                    if pr.reviewState == .none {
-                        grouped[.needsYourReview, default: []].append(pr)
-                    } else if pr.reviewState == .approved {
-                        grouped[.approved, default: []].append(pr)
-                    } else if pr.reviewState == .changesRequested {
-                        grouped[.waitingForAuthor, default: []].append(pr)
-                    } else {
-                        grouped[.needsYourReview, default: []].append(pr)
+            // 2. Review tab: open non-draft PRs authored by others waiting for your review
+            if pr.isOpen && !pr.draft && !pr.isAuthoredByCurrentUser {
+                if pr.isReviewRequestedForCurrentUser || (pr.currentUserReviewState == .none && !pr.isWatchedExternalRepo) {
+                    if pr.isReviewRequestedForCurrentUser {
+                        newReviewPRs.append(pr)
                     }
-                } else {
-                    notGrouped.append(pr)
+                }
+            }
+
+            // 3. Mine tab: PRs authored by current user (or watched external open PRs grouped cleanly)
+            if pr.isAuthoredByCurrentUser || pr.isWatchedExternalRepo {
+                if pr.isMerged {
+                    newMineGroups[.recentlyMerged, default: []].append(pr)
+                } else if pr.draft && pr.isOpen {
+                    newMineGroups[.drafts, default: []].append(pr)
+                } else if pr.isOpen {
+                    let hasChangesRequested = pr.reviewDecision == .changesRequested
+                        || summary.reviewerStatuses.contains(where: { $0.state == .changesRequested })
+                    let isApproved = pr.reviewDecision == .approved
+                        || (summary.reviewerStatuses.contains(where: { $0.state == .approved }) && !hasChangesRequested)
+
+                    if hasChangesRequested || summary.unresolvedThreadsWaitingOnUser > 0 {
+                        newMineGroups[.returnedToYou, default: []].append(pr)
+                    } else if isApproved {
+                        newMineGroups[.approved, default: []].append(pr)
+                    } else {
+                        newMineGroups[.waitingForReviewers, default: []].append(pr)
+                    }
                 }
             }
         }
 
-        // Build debug output
-        var debugOutput = "\n📋 GROUPING RESULTS:\n"
-        for group in PRGroup.allCases {
-            if let prs = grouped[group], !prs.isEmpty {
-                debugOutput += "  \(group.displayName): \(prs.count) PR\(prs.count == 1 ? "" : "s")\n"
-                for pr in prs {
-                    debugOutput += "    - #\(pr.number): \(pr.title)\n"
+        // Deduplicate & sort Inbox newest first, then group one row per PR
+        var seenInboxIds = Set<String>()
+        let uniqueInbox = newInbox
+            .sorted { $0.timestamp > $1.timestamp }
+            .filter { seenInboxIds.insert($0.id).inserted }
+
+        var eventsByPRId: [Int: [InboxItem]] = [:]
+        var prOrder: [Int] = []
+        for item in uniqueInbox {
+            if eventsByPRId[item.prId] == nil {
+                prOrder.append(item.prId)
+            }
+            eventsByPRId[item.prId, default: []].append(item)
+        }
+
+        let groupedThreads: [InboxThreadGroup] = prOrder.compactMap { prId in
+            guard let events = eventsByPRId[prId], let latest = events.first else { return nil }
+            let strongest = events.max { lhs, rhs in
+                if lhs.kind.verdictPriority != rhs.kind.verdictPriority {
+                    return lhs.kind.verdictPriority < rhs.kind.verdictPriority
+                }
+                return lhs.timestamp < rhs.timestamp
+            } ?? latest
+
+            let latestExcerpt = events.first(where: { !$0.excerpt.isEmpty && $0.excerpt != $0.prTitle })?.excerpt ?? ""
+            var otherActors: [String] = []
+            for ev in events.dropFirst() {
+                let login = ev.actor.login
+                if login.caseInsensitiveCompare(latest.actor.login) != .orderedSame,
+                   !otherActors.contains(where: { $0.caseInsensitiveCompare(login) == .orderedSame }) {
+                    otherActors.append(login)
+                }
+            }
+
+            return InboxThreadGroup(
+                prId: prId,
+                prNumber: latest.prNumber,
+                prTitle: latest.prTitle,
+                repositoryName: latest.repositoryName,
+                prUrl: latest.prUrl,
+                latestItem: latest,
+                strongestKind: strongest.kind,
+                latestCommentExcerpt: latestExcerpt,
+                otherActorLogins: otherActors,
+                events: events
+            )
+        }
+
+        self.summariesByPRId = newSummaries
+        self.totalHiddenBotsCount = hiddenBotTotal
+        self.inboxItems = uniqueInbox
+        self.inboxThreads = groupedThreads
+        self.reviewPRs = newReviewPRs.sorted { $0.updatedAt > $1.updatedAt }
+        self.mineGroupedPRs = newMineGroups
+        self.unreadInboxCount = groupedThreads.filter { thread in
+            thread.activityIds.contains { !readIds.contains($0) }
+        }.count
+    }
+
+    private func extractHumanInboxItems(
+        from pr: PullRequest,
+        currentLoginLower: String?,
+        classifier: BotClassifier
+    ) -> [InboxItem] {
+        var items: [InboxItem] = []
+
+        // Review request directed at current user
+        if pr.isOpen && !pr.draft && pr.isReviewRequestedForCurrentUser {
+            if classifier.classify(pr.user) == .human {
+                items.append(
+                    InboxItem(
+                        id: "req-\(pr.id)-\(pr.user.login)",
+                        prId: pr.id,
+                        prNumber: pr.number,
+                        prTitle: pr.title,
+                        repositoryName: pr.repositoryName,
+                        prUrl: pr.htmlUrl,
+                        targetUrl: pr.htmlUrl,
+                        kind: .reviewRequested,
+                        actor: pr.user,
+                        excerpt: pr.title,
+                        timestamp: pr.updatedAt
+                    )
+                )
+            }
+        }
+
+        // Human reviews (approvals, changes requested, review comments)
+        for review in pr.reviews {
+            guard classifier.classify(review.author) == .human else { continue }
+            guard review.author.login.lowercased() != currentLoginLower else { continue }
+
+            let kind: InboxItemKind
+            switch review.state {
+            case .approved: kind = .approved
+            case .changesRequested: kind = .changesRequested
+            case .commented:
+                guard !ReviewSummarizer.cleanExcerpt(review.body).isEmpty else { continue }
+                kind = .reviewCommented
+            default:
+                continue
+            }
+
+            let excerpt = ReviewSummarizer.cleanExcerpt(review.body)
+            items.append(
+                InboxItem(
+                    id: review.id,
+                    prId: pr.id,
+                    prNumber: pr.number,
+                    prTitle: pr.title,
+                    repositoryName: pr.repositoryName,
+                    prUrl: pr.htmlUrl,
+                    targetUrl: review.url,
+                    kind: kind,
+                    actor: review.author,
+                    excerpt: excerpt,
+                    timestamp: review.submittedAt
+                )
+            )
+        }
+
+        // Human top-level PR comments
+        for comment in pr.comments {
+            guard classifier.classify(comment.author) == .human else { continue }
+            guard comment.author.login.lowercased() != currentLoginLower else { continue }
+            let excerpt = ReviewSummarizer.cleanExcerpt(comment.body)
+            guard !excerpt.isEmpty else { continue }
+
+            items.append(
+                InboxItem(
+                    id: comment.id,
+                    prId: pr.id,
+                    prNumber: pr.number,
+                    prTitle: pr.title,
+                    repositoryName: pr.repositoryName,
+                    prUrl: pr.htmlUrl,
+                    targetUrl: comment.url,
+                    kind: .comment,
+                    actor: comment.author,
+                    excerpt: excerpt,
+                    timestamp: comment.createdAt
+                )
+            )
+        }
+
+        // Human inline review thread comments & replies
+        for thread in pr.reviewThreads {
+            let userParticipatedInThread = currentLoginLower.map { login in
+                thread.comments.contains { $0.author.login.lowercased() == login }
+            } ?? false
+
+            for (index, comment) in thread.comments.enumerated() {
+                guard classifier.classify(comment.author) == .human else { continue }
+                guard comment.author.login.lowercased() != currentLoginLower else { continue }
+                let excerpt = ReviewSummarizer.cleanExcerpt(comment.body)
+                guard !excerpt.isEmpty else { continue }
+
+                let isReply = index > 0 || userParticipatedInThread
+                items.append(
+                    InboxItem(
+                        id: comment.id,
+                        prId: pr.id,
+                        prNumber: pr.number,
+                        prTitle: pr.title,
+                        repositoryName: pr.repositoryName,
+                        prUrl: pr.htmlUrl,
+                        targetUrl: comment.url,
+                        kind: isReply ? .threadReply : .comment,
+                        actor: comment.author,
+                        excerpt: excerpt,
+                        timestamp: comment.createdAt
+                    )
+                )
+            }
+        }
+
+        return items
+    }
+
+    // MARK: - Actions (Read, Mute, On-Device Summary)
+
+    func isUnread(_ item: InboxItem) -> Bool {
+        !AppSettings.shared.readActivityIds.contains(item.id)
+    }
+
+    func isUnread(_ thread: InboxThreadGroup) -> Bool {
+        let readIds = AppSettings.shared.readActivityIds
+        return thread.activityIds.contains { !readIds.contains($0) }
+    }
+
+    func markRead(thread: InboxThreadGroup) {
+        AppSettings.shared.markRead(thread.activityIds)
+        recomputeDerivedState()
+    }
+
+    func hasUnreadActivity(for prId: Int) -> Bool {
+        let readIds = AppSettings.shared.readActivityIds
+        return inboxItems.contains { $0.prId == prId && !readIds.contains($0.id) }
+    }
+
+    func markRead(item: InboxItem) {
+        AppSettings.shared.markRead([item.id])
+        recomputeDerivedState()
+    }
+
+    func markRead(prId: Int) {
+        let ids = inboxItems.filter { $0.prId == prId }.map(\.id)
+        let commentIds = (allPRs.first(where: { $0.id == prId })?.allComments ?? []).map(\.id)
+        let reviewIds = (allPRs.first(where: { $0.id == prId })?.reviews ?? []).map(\.id)
+        AppSettings.shared.markRead(ids + commentIds + reviewIds)
+        recomputeDerivedState()
+    }
+
+    func markAllInboxRead() {
+        let ids = inboxItems.map(\.id)
+        AppSettings.shared.markRead(ids)
+        recomputeDerivedState()
+    }
+
+    func toggleMute(prId: Int) {
+        AppSettings.shared.toggleMute(prId: prId)
+        recomputeDerivedState()
+    }
+
+    func requestOnDeviceSummary(for pr: PullRequest) {
+        guard !summarizingPRIds.contains(pr.id) else { return }
+        summarizingPRIds.insert(pr.id)
+        Task {
+            let summary = await ReviewSummarizer.generateOnDeviceProseSummary(for: pr)
+            await MainActor.run {
+                self.summarizingPRIds.remove(pr.id)
+                if let summary {
+                    self.proseSummariesByPRId[pr.id] = summary
                 }
             }
         }
-
-        if !notGrouped.isEmpty {
-            debugOutput += "\n⚠️  NOT GROUPED (\(notGrouped.count)):\n"
-            for pr in notGrouped {
-                let reviewers = pr.requestedReviewers?.map { $0.login }.joined(separator: ", ") ?? "none"
-                debugOutput += "    ❌ #\(pr.number): \(pr.title)\n"
-                debugOutput += "       Repo: \(pr.repositoryName)\n"
-                debugOutput += "       Author: \(pr.user.login)\n"
-                debugOutput += "       Requested reviewers: [\(reviewers)]\n"
-                debugOutput += "       Why: Not authored by you AND not in requested_reviewers\n\n"
-            }
-        }
-
-        debugOutput += String(repeating: "=", count: 80) + "\n"
-
-        // Print to console
-        print(debugOutput)
-
-        // Also write to file
-        writeDebugLog(debugOutput)
-
-        return grouped
     }
 
-    func getPRCount(for group: PRGroup) -> Int {
-        return groupedPRs[group]?.count ?? 0
+    func pr(withId id: Int) -> PullRequest? {
+        allPRs.first { $0.id == id }
     }
 
-    /// Recalculate overdue status from existing PRs (without fetching new data)
-    /// This is called periodically to update the menu bar icon as PRs become overdue
-    func updateOverdueStatus() {
-        // Flatten all PRs from all groups
-        let allPRs = groupedPRs.values.flatMap { $0 }
-
-        // Check if any PR is currently overdue
-        let hasOverdue = allPRs.contains { $0.isOverdue }
-
-        // Update published property on main thread
-        DispatchQueue.main.async { [weak self] in
-            self?.hasOverduePRs = hasOverdue
-        }
+    var mineOpenCount: Int {
+        let openGroups: [PRGroup] = [.returnedToYou, .approved, .waitingForReviewers, .drafts]
+        return openGroups.reduce(0) { $0 + (mineGroupedPRs[$1]?.count ?? 0) }
     }
 
-    private func writeDebugLog(_ content: String) {
-        // Check if debug logging is enabled
-        guard UserDefaults.standard.bool(forKey: "enableDebugLogging") else {
+    // MARK: - Notifications Diffing
+
+    private func processNotifications(for prs: [PullRequest], inbox: [InboxItem]) {
+        if !hasSeededNotifications {
+            seenNotificationEventIds = Set(inbox.map(\.id))
+            previousCheckStatusByPRId = Dictionary(uniqueKeysWithValues: prs.map { ($0.id, $0.checkStatus) })
+            previousMergedPRIds = Set(prs.filter(\.isMerged).map(\.id))
+            hasSeededNotifications = true
             return
         }
 
-        let logPath = NSHomeDirectory() + "/Desktop/GitHubPRMenuBar-debug.log"
+        let settings = AppSettings.shared
 
-        do {
-            if FileManager.default.fileExists(atPath: logPath) {
-                let fileHandle = try FileHandle(forWritingTo: URL(fileURLWithPath: logPath))
-                fileHandle.seekToEndOfFile()
-                if let data = content.data(using: .utf8) {
-                    fileHandle.write(data)
-                }
-                fileHandle.closeFile()
-            } else {
-                // First time - write header
-                let timestamp = ISO8601DateFormatter().string(from: Date())
-                let header = """
-                ================================================================================
-                GitHub PR Menu Bar Debug Log
-                Timestamp: \(timestamp)
-                ================================================================================
-
-                """
-                let fullContent = header + content
-                try fullContent.write(toFile: logPath, atomically: true, encoding: .utf8)
-            }
-            print("📝 Debug log written to: \(logPath)")
-        } catch {
-            print("❌ Failed to write debug log: \(error)")
+        // 1. Human inbox notifications
+        for item in inbox where !seenNotificationEventIds.contains(item.id) {
+            seenNotificationEventIds.insert(item.id)
+            NotificationManager.shared.enqueue(item: item)
         }
+
+        // 2. Optional default-off notifications: CI failed, PR merged, AI review finished
+        for pr in prs {
+            if settings.notifyCIFailed && pr.isAuthoredByCurrentUser {
+                let prev = previousCheckStatusByPRId[pr.id]
+                if prev != .failure && pr.checkStatus == .failure {
+                    NotificationManager.shared.notifyOptionalEvent(
+                        title: "Checks failed on #\(pr.number)",
+                        subtitle: pr.repositoryName,
+                        body: pr.title,
+                        prId: pr.id,
+                        prUrl: pr.htmlUrl,
+                        identifier: "ci-fail-\(pr.id)-\(pr.headSha ?? "")"
+                    )
+                }
+            }
+
+            if settings.notifyPRMerged && pr.isAuthoredByCurrentUser && pr.isMerged && !previousMergedPRIds.contains(pr.id) {
+                NotificationManager.shared.notifyOptionalEvent(
+                    title: "PR #\(pr.number) was merged",
+                    subtitle: pr.repositoryName,
+                    body: pr.title,
+                    prId: pr.id,
+                    prUrl: pr.htmlUrl,
+                    identifier: "merged-\(pr.id)"
+                )
+            }
+
+            if settings.notifyAIReviewFinished && pr.isAuthoredByCurrentUser {
+                let aiComments = (summariesByPRId[pr.id]?.hiddenBotComments ?? []).filter { $0.classification == .aiReviewer }
+                for aiComment in aiComments where !seenNotificationEventIds.contains(aiComment.id) {
+                    seenNotificationEventIds.insert(aiComment.id)
+                    NotificationManager.shared.notifyOptionalEvent(
+                        title: "\(aiComment.authorLogin) reviewed #\(pr.number)",
+                        subtitle: pr.repositoryName,
+                        body: aiComment.excerpt,
+                        prId: pr.id,
+                        prUrl: pr.htmlUrl,
+                        identifier: "ai-\(aiComment.id)"
+                    )
+                }
+            }
+        }
+
+        previousCheckStatusByPRId = Dictionary(uniqueKeysWithValues: prs.map { ($0.id, $0.checkStatus) })
+        previousMergedPRIds = Set(prs.filter(\.isMerged).map(\.id))
+    }
+
+    private func recordSeenAuthors(from prs: [PullRequest]) {
+        var authors: [GitHubUser] = []
+        for pr in prs {
+            authors.append(pr.user)
+            authors.append(contentsOf: pr.requestedReviewers)
+            authors.append(contentsOf: pr.reviews.map(\.author))
+            authors.append(contentsOf: pr.allComments.map(\.author))
+        }
+        BotClassifier.shared.recordSeen(authors)
+    }
+
+    private func checkAndNotifySlack(_ prs: [PullRequest]) async {
+        let threshold = AppSettings.shared.waitingThresholdDays
+        let overduePRs = prs.filter { $0.isWaitingBeyondThreshold(threshold) }
+        for pr in overduePRs where SlackNotificationManager.shared.shouldNotify(for: pr) {
+            do {
+                try await SlackNotificationManager.shared.sendOverdueNotification(for: pr)
+                SlackNotificationManager.shared.markAsNotified(prId: pr.id)
+            } catch {
+                AppLogger.log("Slack notify error for #\(pr.number): \(error.localizedDescription)", category: "Slack")
+            }
+        }
+        SlackNotificationManager.shared.cleanupOldRecords(validPRIds: prs.map(\.id))
+    }
+
+    // MARK: - Offline Cache
+
+    private func saveCache() {
+        let snapshot = CachedPRSnapshot(savedAt: Date(), viewer: currentUser, pullRequests: allPRs)
+        let url = cacheFileURL
+        Task.detached(priority: .utility) {
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let data = try JSONEncoder().encode(snapshot)
+                try data.write(to: url, options: .atomic)
+            } catch {
+                AppLogger.log("Failed to save PR cache: \(error.localizedDescription)", category: "Cache")
+            }
+        }
+    }
+
+    private func loadCache() {
+        guard let data = try? Data(contentsOf: cacheFileURL),
+              let snapshot = try? JSONDecoder().decode(CachedPRSnapshot.self, from: data) else {
+            return
+        }
+        self.currentUser = snapshot.viewer
+        self.allPRs = snapshot.pullRequests
+        self.lastRefreshTime = snapshot.savedAt
+        recomputeDerivedState()
+    }
+
+    func resetAllData() {
+        allPRs = []
+        inboxItems = []
+        inboxThreads = []
+        reviewPRs = []
+        for group in PRGroup.allCases { mineGroupedPRs[group] = [] }
+        summariesByPRId = [:]
+        proseSummariesByPRId = [:]
+        currentUser = nil
+        lastRefreshTime = nil
+        appError = nil
+        failedRepos = []
+        unreadInboxCount = 0
+        totalHiddenBotsCount = 0
+        hasSeededNotifications = false
+        try? FileManager.default.removeItem(at: cacheFileURL)
     }
 }

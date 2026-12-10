@@ -3,59 +3,98 @@ import SwiftUI
 struct PRGroupView: View {
     let group: PRGroup
     let prs: [PullRequest]
-    @State private var isExpanded: Bool = true
+    let selectedPRId: Int?
+    let expandedPRIds: Set<Int>
+    let waitingThresholdDays: Int
+    @ObservedObject var dataStore: PRDataStore
+    let onOpen: (PullRequest) -> Void
+    let onToggleExpand: (Int) -> Void
 
-    // Force view to update by generating ID from PR data
-    private var viewID: String {
-        "\(group.rawValue)-\(prs.count)-\(prs.map { String($0.id) }.joined(separator: ","))"
+    @State private var isExpanded: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(
+        group: PRGroup,
+        prs: [PullRequest],
+        selectedPRId: Int?,
+        expandedPRIds: Set<Int>,
+        waitingThresholdDays: Int,
+        dataStore: PRDataStore,
+        onOpen: @escaping (PullRequest) -> Void,
+        onToggleExpand: @escaping (Int) -> Void
+    ) {
+        self.group = group
+        self.prs = prs
+        self.selectedPRId = selectedPRId
+        self.expandedPRIds = expandedPRIds
+        self.waitingThresholdDays = waitingThresholdDays
+        self.dataStore = dataStore
+        self.onOpen = onOpen
+        self.onToggleExpand = onToggleExpand
+        self._isExpanded = State(initialValue: group.defaultExpanded)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Section Header
-            Button(action: {
-                isExpanded.toggle()
-            }) {
-                HStack {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(.secondary)
+        // Hide empty groups completely (design spec §1 & §2)
+        if !prs.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    if reduceMotion {
+                        isExpanded.toggle()
+                    } else {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            isExpanded.toggle()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 10)
 
-                    Text(group.displayName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.secondary)
+                        Text(group.displayName)
+                            .font(.caption)
+                            .fontWeight(.semibold)
+                            .foregroundColor(.secondary)
 
-                    Text("(\(prs.count))")
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
+                        Text("\(prs.count)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
 
-                    Spacer()
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 16)
+                    .padding(.bottom, 4)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(.plain)
 
-            // PR List
-            if isExpanded {
-                if prs.isEmpty {
-                    Text("No pull requests")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 30)
-                        .padding(.vertical, 4)
-                } else {
+                if isExpanded {
                     ForEach(prs) { pr in
-                        PRItemView(pr: pr)
-                            .padding(.horizontal, 10)
+                        let summary = dataStore.summariesByPRId[pr.id]
+                            ?? ReviewSummarizer.summarize(pr: pr, currentUserLogin: dataStore.currentUser?.login)
+                        PRItemView(
+                            pr: pr,
+                            summary: summary,
+                            showAuthorAvatar: false,
+                            showUnreadIndicator: false,
+                            isUnread: dataStore.hasUnreadActivity(for: pr.id),
+                            isSelected: selectedPRId == pr.id,
+                            isExpanded: expandedPRIds.contains(pr.id),
+                            isMuted: AppSettings.shared.mutedPRIds.contains(pr.id),
+                            waitingThresholdDays: waitingThresholdDays,
+                            onOpen: { onOpen(pr) },
+                            onToggleExpand: { onToggleExpand(pr.id) },
+                            onMarkRead: { dataStore.markRead(prId: pr.id) },
+                            onToggleMute: { dataStore.toggleMute(prId: pr.id) },
+                            dataStore: dataStore
+                        )
                     }
                 }
             }
-
-            Divider()
-                .padding(.vertical, 4)
         }
-        .id(viewID)
     }
 }

@@ -1,12 +1,33 @@
 import Foundation
+import Security
 
-enum DeviceFlowError: Error {
+enum DeviceFlowError: Error, LocalizedError {
+    case clientIDNotConfigured
     case authorizationPending
     case slowDown
     case expiredToken
     case accessDenied
     case deviceFlowDisabled
-    case tokenExchangeFailed
+    case tokenExchangeFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .clientIDNotConfigured:
+            return "GitHub OAuth Device Flow isn't configured for this build. Sign in with GitHub CLI or a Personal Access Token instead."
+        case .authorizationPending:
+            return "Waiting for you to approve in the browser..."
+        case .slowDown:
+            return "Slowing down authorization polling..."
+        case .expiredToken:
+            return "The device code expired. Please try again."
+        case .accessDenied:
+            return "Authorization was declined in GitHub."
+        case .deviceFlowDisabled:
+            return "Device flow is not enabled on this GitHub OAuth App."
+        case .tokenExchangeFailed(let detail):
+            return detail
+        }
+    }
 }
 
 struct DeviceCodeResponse {
@@ -17,320 +38,217 @@ struct DeviceCodeResponse {
     let interval: Int
 }
 
-class GitHubOAuthManager {
+final class GitHubOAuthManager {
     static let shared = GitHubOAuthManager()
 
-    // GitHub App Client ID for device flow
-    private let clientId = "Iv23liFR1Cf1s0ekbAB1"
+    private let keychainService = "com.githubprmenubar.oauth"
+    private let refreshTokenAccount = "refresh_token"
 
-    // Track device flow state
     private var currentDeviceCode: String?
     private var pollingTask: Task<String, Error>?
     private var pollingInterval: TimeInterval = 5.0
 
     private init() {}
 
+    var isDeviceFlowConfigured: Bool {
+        AppSettings.shared.effectiveOAuthClientID != nil
+    }
+
     // MARK: - Device Flow
 
-    /// Step 1: Request device codes from GitHub
-    func requestDeviceCodes() async throws -> DeviceCodeResponse {
-        let url = URL(string: "https://github.com/login/device/code")!
+    func startDeviceFlow() async throws -> DeviceCodeResponse {
+        cancelDeviceFlow()
+
+        guard let clientId = AppSettings.shared.effectiveOAuthClientID else {
+            throw DeviceFlowError.clientIDNotConfigured
+        }
+
+        let host = AppSettings.shared.effectiveHost
+        guard let url = URL(string: "https://\(host)/login/device/code") else {
+            throw DeviceFlowError.tokenExchangeFailed("Invalid GitHub host: \(host)")
+        }
+
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
 
-        // GitHub expects form-encoded parameters
         let params = [
             "client_id": clientId,
-            "scope": "repo read:user"
+            "scope": "repo read:user read:org"
         ]
-        let bodyString = params.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? $0.value)" }.joined(separator: "&")
-        request.httpBody = bodyString.data(using: .utf8)
+        request.httpBody = formEncode(params).data(using: .utf8)
 
         let (data, response) = try await URLSession.shared.data(for: request)
-
         guard let httpResponse = response as? HTTPURLResponse else {
-            print("❌ Invalid response from GitHub")
-            throw DeviceFlowError.tokenExchangeFailed
+            throw DeviceFlowError.tokenExchangeFailed("Invalid response from GitHub.")
         }
 
-        // Check for errors
-        if httpResponse.statusCode != 200 {
-            let responseBody = String(data: data, encoding: .utf8) ?? "unknown"
-            print("❌ Device code request failed (\(httpResponse.statusCode)): \(responseBody)")
-
-            // Try to parse error response
-            struct ErrorResponse: Codable {
-                let error: String
-                let error_description: String?
-            }
-
-            if let errorResponse = try? JSONDecoder().decode(ErrorResponse.self, from: data) {
-                if errorResponse.error == "device_flow_disabled" {
-                    throw DeviceFlowError.deviceFlowDisabled
-                }
-            }
-
-            throw DeviceFlowError.tokenExchangeFailed
+        struct ErrorPayload: Codable {
+            let error: String?
+            let error_description: String?
         }
 
-        struct Response: Codable {
+        if let errorPayload = try? JSONDecoder().decode(ErrorPayload.self, from: data),
+           let err = errorPayload.error {
+            if err == "device_flow_disabled" {
+                throw DeviceFlowError.deviceFlowDisabled
+            }
+            throw DeviceFlowError.tokenExchangeFailed(errorPayload.error_description ?? err)
+        }
+
+        guard httpResponse.statusCode == 200 else {
+            throw DeviceFlowError.tokenExchangeFailed("GitHub returned HTTP \(httpResponse.statusCode).")
+        }
+
+        struct ResponsePayload: Codable {
             let device_code: String
             let user_code: String
             let verification_uri: String
             let expires_in: Int
-            let interval: Int
+            let interval: Int?
         }
 
-        let decoded = try JSONDecoder().decode(Response.self, from: data)
+        let decoded = try JSONDecoder().decode(ResponsePayload.self, from: data)
         currentDeviceCode = decoded.device_code
-        // Use a more conservative polling interval (10 seconds minimum)
-        // This gives user time to enter code without hitting rate limits
-        pollingInterval = max(TimeInterval(decoded.interval), 10.0)
+        pollingInterval = max(TimeInterval(decoded.interval ?? 5), 5.0)
 
         return DeviceCodeResponse(
             deviceCode: decoded.device_code,
             userCode: decoded.user_code,
             verificationUri: decoded.verification_uri,
             expiresIn: decoded.expires_in,
-            interval: decoded.interval
+            interval: decoded.interval ?? 5
         )
     }
 
-    /// Step 2: Start device flow - returns device codes for UI display
-    func startDeviceFlow() async throws -> DeviceCodeResponse {
-        // Cancel any existing polling
-        cancelDeviceFlow()
+    func startPolling(timeout: TimeInterval = 900) async throws -> String {
+        pollingTask?.cancel()
 
-        // Request new device codes
-        let codes = try await requestDeviceCodes()
+        let task = Task<String, Error> {
+            let startTime = Date()
+            try await Task.sleep(nanoseconds: UInt64(self.pollingInterval * 1_000_000_000))
 
-        print("🔐 Device Flow Started")
-        print("   User Code: \(codes.userCode)")
-        print("   Verification URL: \(codes.verificationUri)")
-        print("   Expires in: \(codes.expiresIn) seconds")
+            while Date().timeIntervalSince(startTime) < timeout {
+                try Task.checkCancellation()
 
-        return codes
-    }
+                do {
+                    let token = try await self.pollOnce()
+                    return token
+                } catch DeviceFlowError.authorizationPending {
+                    try await Task.sleep(nanoseconds: UInt64(self.pollingInterval * 1_000_000_000))
+                } catch DeviceFlowError.slowDown {
+                    try await Task.sleep(nanoseconds: UInt64(self.pollingInterval * 1_000_000_000))
+                }
+            }
 
-    /// Step 3: Poll for token (call this repeatedly or use startPolling)
-    func pollForToken() async throws -> String {
-        guard let deviceCode = currentDeviceCode else {
-            throw DeviceFlowError.tokenExchangeFailed
+            throw DeviceFlowError.expiredToken
         }
 
-        let url = URL(string: "https://github.com/login/oauth/access_token")!
+        pollingTask = task
+        return try await task.value
+    }
+
+    private func pollOnce() async throws -> String {
+        guard let clientId = AppSettings.shared.effectiveOAuthClientID else {
+            throw DeviceFlowError.clientIDNotConfigured
+        }
+        guard let deviceCode = currentDeviceCode else {
+            throw DeviceFlowError.tokenExchangeFailed("Missing device code.")
+        }
+
+        let host = AppSettings.shared.effectiveHost
+        guard let url = URL(string: "https://\(host)/login/oauth/access_token") else {
+            throw DeviceFlowError.tokenExchangeFailed("Invalid GitHub host: \(host)")
+        }
+
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
 
-        // GitHub expects form-encoded parameters
         let params = [
             "client_id": clientId,
             "device_code": deviceCode,
             "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
         ]
-        let bodyString = params.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? $0.value)" }.joined(separator: "&")
-        request.httpBody = bodyString.data(using: .utf8)
+        request.httpBody = formEncode(params).data(using: .utf8)
 
         let (data, response) = try await URLSession.shared.data(for: request)
-
         guard let httpResponse = response as? HTTPURLResponse else {
-            throw DeviceFlowError.tokenExchangeFailed
+            throw DeviceFlowError.tokenExchangeFailed("Invalid response from GitHub.")
         }
 
-        // Handle error responses
-        if httpResponse.statusCode != 200 {
-            struct ErrorResponse: Codable {
-                let error: String
-            }
-
-            if let errorResponse = try? JSONDecoder().decode(ErrorResponse.self, from: data) {
-                switch errorResponse.error {
-                case "authorization_pending":
-                    throw DeviceFlowError.authorizationPending
-                case "slow_down":
-                    // Add 5 seconds to polling interval
-                    pollingInterval += 5
-                    throw DeviceFlowError.slowDown
-                case "expired_token":
-                    throw DeviceFlowError.expiredToken
-                case "access_denied":
-                    throw DeviceFlowError.accessDenied
-                default:
-                    print("❌ Token exchange error: \(errorResponse.error)")
-                    throw DeviceFlowError.tokenExchangeFailed
-                }
-            }
-
-            throw DeviceFlowError.tokenExchangeFailed
-        }
-
-        // Success - parse token response
-        struct TokenResponse: Codable {
-            let access_token: String
+        // GitHub returns HTTP 200 even for device-flow polling errors like authorization_pending.
+        struct PollPayload: Codable {
+            let access_token: String?
             let refresh_token: String?
-            let token_type: String
+            let error: String?
+            let error_description: String?
+            let interval: Int?
         }
 
-        let tokenResponse = try JSONDecoder().decode(TokenResponse.self, from: data)
+        let payload = try JSONDecoder().decode(PollPayload.self, from: data)
 
-        // Store refresh token if provided
-        if let refreshToken = tokenResponse.refresh_token {
+        if let errorCode = payload.error {
+            switch errorCode {
+            case "authorization_pending":
+                throw DeviceFlowError.authorizationPending
+            case "slow_down":
+                if let serverInterval = payload.interval {
+                    pollingInterval = max(pollingInterval + 5, TimeInterval(serverInterval))
+                } else {
+                    pollingInterval += 5
+                }
+                throw DeviceFlowError.slowDown
+            case "expired_token":
+                throw DeviceFlowError.expiredToken
+            case "access_denied":
+                throw DeviceFlowError.accessDenied
+            case "device_flow_disabled":
+                throw DeviceFlowError.deviceFlowDisabled
+            default:
+                throw DeviceFlowError.tokenExchangeFailed(payload.error_description ?? errorCode)
+            }
+        }
+
+        guard httpResponse.statusCode == 200, let accessToken = payload.access_token, !accessToken.isEmpty else {
+            throw DeviceFlowError.tokenExchangeFailed("GitHub did not return an access token.")
+        }
+
+        if let refreshToken = payload.refresh_token, !refreshToken.isEmpty {
             saveRefreshToken(refreshToken)
         }
 
-        // Clean up
         currentDeviceCode = nil
-
-        return tokenResponse.access_token
+        return accessToken
     }
 
-    /// Automatic polling loop - starts polling and returns when authorized
-    func startPolling(timeout: TimeInterval = 900) async throws -> String {
-        // Give user a few seconds to see the code before we start polling
-        print("⏱️ Waiting 5 seconds before starting to poll...")
-        try await Task.sleep(nanoseconds: 5_000_000_000)
-
-        let startTime = Date()
-        let minimumPollingDuration: TimeInterval = 120 // Poll for at least 2 minutes
-        var consecutiveErrors = 0
-
-        while Date().timeIntervalSince(startTime) < timeout {
-            do {
-                let token = try await pollForToken()
-                print("✅ Device flow authorization successful")
-                return token
-            } catch DeviceFlowError.authorizationPending {
-                // User hasn't authorized yet, continue polling
-                consecutiveErrors = 0
-                print("⏳ Waiting for user authorization...")
-                try await Task.sleep(nanoseconds: UInt64(pollingInterval * 1_000_000_000))
-                continue
-            } catch DeviceFlowError.slowDown {
-                // Rate limited, interval already increased
-                consecutiveErrors = 0
-                print("⚠️ Polling too fast, slowing down to \(pollingInterval)s")
-                try await Task.sleep(nanoseconds: UInt64(pollingInterval * 1_000_000_000))
-                continue
-            } catch DeviceFlowError.expiredToken {
-                // Only fail on expiredToken if we've been polling for at least 2 minutes
-                let elapsedTime = Date().timeIntervalSince(startTime)
-                if elapsedTime >= minimumPollingDuration {
-                    print("❌ Device code expired after \(Int(elapsedTime))s of polling")
-                    throw DeviceFlowError.expiredToken
-                } else {
-                    // GitHub says expired but we haven't tried for 2 minutes yet - keep trying
-                    print("⚠️ GitHub says expired but only \(Int(elapsedTime))s elapsed, continuing...")
-                    try await Task.sleep(nanoseconds: UInt64(pollingInterval * 1_000_000_000))
-                    continue
-                }
-            } catch DeviceFlowError.accessDenied {
-                print("❌ User denied authorization")
-                throw DeviceFlowError.accessDenied
-            } catch DeviceFlowError.deviceFlowDisabled {
-                // Fatal error - device flow not enabled
-                print("❌ Device flow is disabled for this GitHub App")
-                throw DeviceFlowError.deviceFlowDisabled
-            } catch {
-                // Network error or other temporary error - keep trying for at least 2 minutes
-                consecutiveErrors += 1
-                let elapsedTime = Date().timeIntervalSince(startTime)
-
-                if elapsedTime < minimumPollingDuration {
-                    // Still within 2-minute minimum - retry
-                    print("⚠️ Temporary error (attempt \(consecutiveErrors)): \(error). Retrying...")
-                    try await Task.sleep(nanoseconds: UInt64(pollingInterval * 1_000_000_000))
-                    continue
-                } else if consecutiveErrors < 3 {
-                    // After 2 minutes, allow up to 3 consecutive errors
-                    print("⚠️ Error after 2min (attempt \(consecutiveErrors)/3): \(error). Retrying...")
-                    try await Task.sleep(nanoseconds: UInt64(pollingInterval * 1_000_000_000))
-                    continue
-                } else {
-                    // Too many consecutive errors after 2 minutes
-                    print("❌ Too many consecutive errors (\(consecutiveErrors)), giving up")
-                    throw DeviceFlowError.tokenExchangeFailed
-                }
-            }
-        }
-
-        // Timeout reached
-        print("❌ Polling timeout reached after \(Int(timeout))s")
-        throw DeviceFlowError.expiredToken
-    }
-
-    /// Cancel device flow polling
     func cancelDeviceFlow() {
         pollingTask?.cancel()
         pollingTask = nil
         currentDeviceCode = nil
     }
 
-    // MARK: - Keychain Storage
+    // MARK: - Refresh Token
 
-    private let keychainService = "com.githubprmenubar.oauth"
-
-    private func saveRefreshToken(_ token: String) {
-        guard let data = token.data(using: .utf8) else { return }
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: "refresh_token",
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
-            kSecAttrSynchronizable as String: false
-        ]
-
-        // Delete old token first
-        SecItemDelete(query as CFDictionary)
-        SecItemAdd(query as CFDictionary, nil)
+    func hasRefreshToken() -> Bool {
+        getRefreshToken() != nil
     }
 
-    private func getRefreshToken() -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: "refresh_token",
-            kSecReturnData as String: true
-        ]
-
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-
-        guard status == errSecSuccess,
-              let data = result as? Data,
-              let token = String(data: data, encoding: .utf8) else {
-            return nil
-        }
-
-        return token
-    }
-
-    func clearTokens() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService
-        ]
-        SecItemDelete(query as CFDictionary)
-    }
-
-    // MARK: - Token Refresh
-
-    /// Refresh the access token using the refresh token
-    /// Returns a new access token if successful
     func refreshAccessToken() async throws -> String {
+        guard let clientId = AppSettings.shared.effectiveOAuthClientID else {
+            throw DeviceFlowError.clientIDNotConfigured
+        }
         guard let refreshToken = getRefreshToken() else {
-            print("❌ No refresh token available")
-            throw DeviceFlowError.tokenExchangeFailed
+            throw DeviceFlowError.tokenExchangeFailed("No refresh token stored.")
         }
 
-        print("🔄 Refreshing access token...")
+        let host = AppSettings.shared.effectiveHost
+        guard let url = URL(string: "https://\(host)/login/oauth/access_token") else {
+            throw DeviceFlowError.tokenExchangeFailed("Invalid GitHub host.")
+        }
 
-        let url = URL(string: "https://github.com/login/oauth/access_token")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -341,55 +259,90 @@ class GitHubOAuthManager {
             "refresh_token": refreshToken,
             "grant_type": "refresh_token"
         ]
-        let bodyString = params.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? $0.value)" }.joined(separator: "&")
-        request.httpBody = bodyString.data(using: .utf8)
+        request.httpBody = formEncode(params).data(using: .utf8)
 
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-
-            guard let httpResponse = response as? HTTPURLResponse else {
-                print("❌ Invalid response during token refresh")
-                throw DeviceFlowError.tokenExchangeFailed
-            }
-
-            if httpResponse.statusCode != 200 {
-                let responseBody = String(data: data, encoding: .utf8) ?? "unknown"
-                print("❌ Token refresh failed (\(httpResponse.statusCode)): \(responseBody)")
-                throw DeviceFlowError.tokenExchangeFailed
-            }
-
-            struct TokenResponse: Codable {
-                let access_token: String
-                let refresh_token: String?
-                let token_type: String
-                let expires_in: Int?
-            }
-
-            let tokenResponse = try JSONDecoder().decode(TokenResponse.self, from: data)
-
-            // Update refresh token if a new one was provided
-            if let newRefreshToken = tokenResponse.refresh_token {
-                saveRefreshToken(newRefreshToken)
-                print("✅ Refresh token updated")
-            }
-
-            // Log expiration info if provided
-            if let expiresIn = tokenResponse.expires_in {
-                let expirationDate = Date().addingTimeInterval(TimeInterval(expiresIn))
-                print("✅ New access token expires at: \(expirationDate)")
-            } else {
-                print("✅ New access token obtained (no expiration provided)")
-            }
-
-            return tokenResponse.access_token
-        } catch {
-            print("❌ Token refresh error: \(error)")
-            throw DeviceFlowError.tokenExchangeFailed
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
+            throw DeviceFlowError.tokenExchangeFailed("Token refresh failed.")
         }
+
+        struct RefreshPayload: Codable {
+            let access_token: String?
+            let refresh_token: String?
+            let error: String?
+            let error_description: String?
+        }
+
+        let payload = try JSONDecoder().decode(RefreshPayload.self, from: data)
+        if let err = payload.error {
+            throw DeviceFlowError.tokenExchangeFailed(payload.error_description ?? err)
+        }
+        guard let accessToken = payload.access_token, !accessToken.isEmpty else {
+            throw DeviceFlowError.tokenExchangeFailed("Missing refreshed access token.")
+        }
+
+        if let newRefresh = payload.refresh_token, !newRefresh.isEmpty {
+            saveRefreshToken(newRefresh)
+        }
+
+        return accessToken
     }
 
-    /// Check if a refresh token is available
-    func hasRefreshToken() -> Bool {
-        return getRefreshToken() != nil
+    func clearTokens() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    // MARK: - Keychain & Encoding Helpers
+
+    private func saveRefreshToken(_ token: String) {
+        guard let data = token.data(using: .utf8) else { return }
+
+        let deleteQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: refreshTokenAccount
+        ]
+        SecItemDelete(deleteQuery as CFDictionary)
+
+        let addQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: refreshTokenAccount,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+        ]
+        SecItemAdd(addQuery as CFDictionary, nil)
+    }
+
+    private func getRefreshToken() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: refreshTokenAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess,
+              let data = result as? Data,
+              let token = String(data: data, encoding: .utf8),
+              !token.isEmpty else {
+            return nil
+        }
+        return token
+    }
+
+    private func formEncode(_ params: [String: String]) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "+&=")
+        return params.map { key, value in
+            let encodedValue = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+            return "\(key)=\(encodedValue)"
+        }.joined(separator: "&")
     }
 }

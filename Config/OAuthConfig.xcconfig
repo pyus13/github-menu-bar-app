@@ -1,0 +1,4 @@
+// GitHub OAuth App Client ID for Device Flow.
+// Leave empty until an OAuth App is registered for this repository.
+// When empty, the app hides Device Flow and presents GitHub CLI and Personal Access Token sign-in.
+GITHUB_OAUTH_CLIENT_ID =
