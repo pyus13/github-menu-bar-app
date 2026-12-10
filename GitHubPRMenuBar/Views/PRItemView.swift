@@ -5,6 +5,7 @@ struct PRItemView: View {
     let pr: PullRequest
     let summary: PRReviewSummary
     let showAuthorAvatar: Bool
+    let showUnreadIndicator: Bool
     let isUnread: Bool
     let isSelected: Bool
     let isExpanded: Bool
@@ -22,13 +23,22 @@ struct PRItemView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 8) {
+                // Optional leading unread dot (Mail-style) left of the 20 pt icon/avatar column
+                if showUnreadIndicator {
+                    Circle()
+                        .fill(isUnread ? Color.blue : Color.clear)
+                        .frame(width: 8, height: 8)
+                }
+
+                // Consistent 20 pt leading glyph/avatar column across Review & Mine tabs
                 leadingGlyph
+                    .frame(width: 20, height: 20)
 
                 // Two-line core info
                 VStack(alignment: .leading, spacing: 2) {
                     Text(pr.title)
                         .font(.body)
-                        .fontWeight(.medium)
+                        .fontWeight(showUnreadIndicator && isUnread ? .semibold : .regular)
                         .foregroundColor(.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -53,7 +63,7 @@ struct PRItemView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                // Trailing column (hover actions OR status indicators)
+                // Trailing column (hover actions OR CI glyph + accessible status label)
                 VStack(alignment: .trailing, spacing: 2) {
                     if isHovered {
                         HStack(spacing: 4) {
@@ -69,7 +79,7 @@ struct PRItemView: View {
                             .foregroundColor(.secondary)
                             .help("Copy PR link")
 
-                            if isUnread {
+                            if showUnreadIndicator && isUnread {
                                 Button {
                                     onMarkRead()
                                 } label: {
@@ -96,17 +106,12 @@ struct PRItemView: View {
                             .help(isExpanded ? "Hide review summary" : "Show review summary (Space)")
                         }
                     } else {
-                        // Line 1 trailing: at most 2 elements (unread dot / CI / human comment count)
+                        // Line 1 trailing: CI glyph + human comment count (never an unread dot here)
                         HStack(spacing: 6) {
-                            if isUnread {
-                                Circle()
-                                    .fill(Color.blue)
-                                    .frame(width: 7, height: 7)
-                            }
                             if pr.checkStatus != .unknown {
                                 checkStatusGlyph(pr.checkStatus)
                             }
-                            if !isUnread && summary.newHumanCommentCount > 0 {
+                            if summary.newHumanCommentCount > 0 {
                                 HStack(spacing: 2) {
                                     Text("\(summary.newHumanCommentCount)")
                                         .font(.caption)
@@ -115,7 +120,7 @@ struct PRItemView: View {
                                         .font(.caption2)
                                 }
                                 .foregroundColor(.secondary)
-                            } else if !isUnread && pr.checkStatus == .unknown && summary.humanCommentCount > 0 {
+                            } else if summary.humanCommentCount > 0 {
                                 HStack(spacing: 2) {
                                     Text("\(summary.humanCommentCount)")
                                         .font(.caption)
@@ -128,7 +133,7 @@ struct PRItemView: View {
                         }
                         .frame(height: 18)
 
-                        // Line 2 trailing: review state text or quiet waiting/opened age
+                        // Line 2 trailing: colored SF Symbol + .secondary text (≥4.5:1 in light & dark)
                         trailingStatusLabel
                             .lineLimit(1)
                     }
@@ -138,7 +143,10 @@ struct PRItemView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(minHeight: 52)
-            .background(rowBackground)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(isHovered ? Color.primary.opacity(0.06) : (isSelected ? Color.accentColor.opacity(0.10) : Color.clear))
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
                     .strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 1.5)
@@ -154,7 +162,7 @@ struct PRItemView: View {
             .contextMenu {
                 Button("Open in Browser") { onOpen() }
                 Button("Copy Link") { copyLink() }
-                Button("Copy `gh pr checkout \(pr.number)`") {
+                Button("Copy `gh pr checkout \(String(pr.number))`") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(pr.checkoutCommand, forType: .string)
                 }
@@ -170,7 +178,7 @@ struct PRItemView: View {
                 Button(isExpanded ? "Hide Review Summary" : "Show Review Summary") {
                     toggleExpandAnimated()
                 }
-                if isUnread {
+                if showUnreadIndicator && isUnread {
                     Button("Mark Read") { onMarkRead() }
                 }
                 Button(isMuted ? "Unmute PR" : "Mute PR") { onToggleMute() }
@@ -200,9 +208,8 @@ struct PRItemView: View {
             AuthorAvatarView(login: pr.user.login, avatarUrl: pr.user.avatarUrl, size: 20)
         } else {
             Image(systemName: prStateSymbolName)
-                .font(.callout)
+                .font(.body)
                 .foregroundColor(prStateColor)
-                .frame(width: 16, height: 16)
         }
     }
 
@@ -248,41 +255,52 @@ struct PRItemView: View {
             || (summary.reviewerStatuses.contains(where: { $0.state == .approved }) && !hasChangesRequested)
 
         if pr.isMerged {
-            Text("Merged")
-                .font(.caption)
-                .foregroundColor(.purple)
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.triangle.merge")
+                    .font(.caption2)
+                    .foregroundColor(.purple)
+                Text("Merged")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         } else if pr.draft {
             Text("Draft")
                 .font(.caption)
                 .foregroundColor(.secondary)
         } else if hasChangesRequested {
-            Text("Changes requested")
-                .font(.caption)
-                .foregroundColor(.red)
+            HStack(spacing: 3) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.caption2)
+                    .foregroundColor(.red)
+                Text("Changes requested")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         } else if isApproved {
-            Text("Approved")
-                .font(.caption)
-                .foregroundColor(.green)
+            HStack(spacing: 3) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.caption2)
+                    .foregroundColor(.green)
+                Text("Approved")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         } else if pr.isWaitingBeyondThreshold(waitingThresholdDays) {
             HStack(spacing: 3) {
                 Image(systemName: "clock")
                     .font(.caption2)
+                    .foregroundColor(.orange)
                 Text("Waiting \(pr.daysOpen)d")
                     .font(.caption)
+                    .foregroundColor(.secondary)
                     .monospacedDigit()
             }
-            .foregroundColor(.orange)
         } else {
             Text(pr.daysOpen == 0 ? "Opened today" : "Opened \(pr.daysOpen)d")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .monospacedDigit()
         }
-    }
-
-    private var rowBackground: some View {
-        RoundedRectangle(cornerRadius: 6)
-            .fill(isHovered ? Color.primary.opacity(0.06) : Color.clear)
     }
 
     private func toggleExpandAnimated() {
@@ -302,7 +320,7 @@ struct PRItemView: View {
 
     private var accessibilityLabelText: String {
         var parts = [
-            "Pull request \(pr.number)",
+            "Pull request \(String(pr.number))",
             pr.title,
             pr.repositoryName,
             "by \(pr.user.login)"
@@ -335,10 +353,10 @@ struct PRItemView: View {
     }
 }
 
-// MARK: - Inbox Activity Row
+// MARK: - Grouped Inbox Row (One row per PR)
 
 struct InboxRowView: View {
-    let item: InboxItem
+    let thread: InboxThreadGroup
     let pr: PullRequest?
     let summary: PRReviewSummary?
     let isUnread: Bool
@@ -356,27 +374,33 @@ struct InboxRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 8) {
-                avatarView
-                    .padding(.top, 2)
+                // Mail-style 8 pt leading unread dot (reserves consistent column for alignment)
+                Circle()
+                    .fill(isUnread ? Color.blue : Color.clear)
+                    .frame(width: 8, height: 8)
+                    .padding(.top, 7)
+
+                AuthorAvatarView(login: thread.latestItem.actor.login, avatarUrl: thread.latestItem.actor.avatarUrl, size: 20)
+                    .padding(.top, 1)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(item.prTitle)
+                    Text(thread.prTitle)
                         .font(.body)
-                        .fontWeight(isUnread ? .semibold : .medium)
+                        .fontWeight(isUnread ? .semibold : .regular)
                         .foregroundColor(.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .help(item.prTitle)
+                        .help(thread.prTitle)
 
-                    Text("\(item.actor.login) \(item.kind.actionVerb) · \(item.repositoryName) #\(String(item.prNumber)) · \(PRItemView.shortRelativeTime(from: item.timestamp))")
+                    Text("\(thread.subtitleLine) · \(PRItemView.shortRelativeTime(from: thread.timestamp))")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .monospacedDigit()
                         .lineLimit(1)
                         .truncationMode(.tail)
 
-                    if !item.excerpt.isEmpty && item.excerpt != item.prTitle {
-                        Text("\"\(item.excerpt)\"")
+                    if !thread.latestCommentExcerpt.isEmpty {
+                        Text("\"\(thread.latestCommentExcerpt)\"")
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .lineLimit(1)
@@ -390,7 +414,7 @@ struct InboxRowView: View {
                         HStack(spacing: 4) {
                             Button {
                                 NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(item.targetUrl, forType: .string)
+                                NSPasteboard.general.setString(thread.targetUrl, forType: .string)
                             } label: {
                                 Image(systemName: "link")
                                     .font(.caption)
@@ -430,22 +454,29 @@ struct InboxRowView: View {
                             }
                         }
                     } else {
+                        // Line 1 trailing: CI glyph + human event count if multiple
                         HStack(spacing: 6) {
-                            if isUnread {
-                                Circle()
-                                    .fill(Color.blue)
-                                    .frame(width: 7, height: 7)
-                            }
                             if let checkStatus = pr?.checkStatus, checkStatus != .unknown {
                                 checkIcon(checkStatus)
+                            }
+                            if thread.events.count > 1 {
+                                HStack(spacing: 2) {
+                                    Text("\(thread.events.count)")
+                                        .font(.caption)
+                                        .monospacedDigit()
+                                    Image(systemName: "bubble.right")
+                                        .font(.caption2)
+                                }
+                                .foregroundColor(.secondary)
                             }
                         }
                         .frame(height: 16)
 
-                        Text(item.kind.badgeText)
-                            .font(.caption)
-                            .foregroundColor(badgeColor)
-                            .lineLimit(1)
+                        // Line 2 trailing: omit when strongest verdict repeats line 2's verb
+                        if shouldShowTrailingVerdict {
+                            strongestVerdictLabel
+                                .lineLimit(1)
+                        }
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
@@ -455,7 +486,7 @@ struct InboxRowView: View {
             .frame(minHeight: 52)
             .background(
                 RoundedRectangle(cornerRadius: 6)
-                    .fill(isHovered ? Color.primary.opacity(0.06) : Color.clear)
+                    .fill(isHovered ? Color.primary.opacity(0.06) : (isSelected ? Color.accentColor.opacity(0.10) : Color.clear))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 6)
@@ -469,10 +500,10 @@ struct InboxRowView: View {
                 Button("Open in Browser") { onOpen() }
                 Button("Copy Link") {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(item.targetUrl, forType: .string)
+                    NSPasteboard.general.setString(thread.targetUrl, forType: .string)
                 }
                 if let pr {
-                    Button("Copy `gh pr checkout \(pr.number)`") {
+                    Button("Copy `gh pr checkout \(String(pr.number))`") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(pr.checkoutCommand, forType: .string)
                     }
@@ -487,21 +518,68 @@ struct InboxRowView: View {
                 Button("Mute PR") { onToggleMute() }
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(item.actor.login) \(item.kind.actionVerb) pull request \(item.prNumber), \(item.prTitle), \(item.repositoryName)\(isUnread ? ", unread" : "")")
+            .accessibilityLabel(Self.accessibilityLabel(for: thread, pr: pr, isUnread: isUnread))
             .accessibilityAction(named: "Open in Browser") { onOpen() }
+            .accessibilityAction(named: "Copy link") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(thread.targetUrl, forType: .string)
+            }
             .accessibilityAction(named: "Mark read") { onMarkRead() }
             .accessibilityAction(named: "Mute PR") { onToggleMute() }
 
             if isExpanded, let pr, let summary {
-                PRReviewSummaryView(pr: pr, summary: summary, dataStore: dataStore)
-                    .transition(.opacity)
+                PRReviewSummaryView(
+                    pr: pr,
+                    summary: summary,
+                    recentHumanEvents: thread.events,
+                    dataStore: dataStore
+                )
+                .transition(.opacity)
             }
         }
     }
 
+    private var shouldShowTrailingVerdict: Bool {
+        // Drop trailing state text when it repeats line 2's verb (e.g. "alice approved" + "Approved")
+        guard thread.strongestKind != thread.latestItem.kind else { return false }
+        return thread.strongestKind == .changesRequested
+            || thread.strongestKind == .approved
+            || thread.strongestKind == .reviewRequested
+    }
+
     @ViewBuilder
-    private var avatarView: some View {
-        AuthorAvatarView(login: item.actor.login, avatarUrl: item.actor.avatarUrl, size: 20)
+    private var strongestVerdictLabel: some View {
+        switch thread.strongestKind {
+        case .changesRequested:
+            HStack(spacing: 3) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.caption2)
+                    .foregroundColor(.red)
+                Text("Changes requested")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        case .approved:
+            HStack(spacing: 3) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.caption2)
+                    .foregroundColor(.green)
+                Text("Approved")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        case .reviewRequested:
+            HStack(spacing: 3) {
+                Image(systemName: "exclamationmark.bubble.fill")
+                    .font(.caption2)
+                    .foregroundColor(.orange)
+                Text("Review requested")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        default:
+            EmptyView()
+        }
     }
 
     @ViewBuilder
@@ -518,15 +596,6 @@ struct InboxRowView: View {
         }
     }
 
-    private var badgeColor: Color {
-        switch item.kind {
-        case .approved: return .green
-        case .changesRequested: return .red
-        case .reviewRequested: return .orange
-        default: return .secondary
-        }
-    }
-
     private func toggleExpandAnimated() {
         if reduceMotion {
             onToggleExpand()
@@ -535,6 +604,33 @@ struct InboxRowView: View {
                 onToggleExpand()
             }
         }
+    }
+
+    static func accessibilityLabel(for thread: InboxThreadGroup, pr: PullRequest?, isUnread: Bool) -> String {
+        var parts = [
+            "Pull request \(String(thread.prNumber))",
+            thread.prTitle,
+            thread.repositoryName,
+            "\(thread.latestItem.actor.login) \(thread.latestItem.kind.shortVerb)"
+        ]
+        if thread.strongestKind != thread.latestItem.kind {
+            parts.append(thread.strongestKind.badgeText.lowercased())
+        }
+        if let checkStatus = pr?.checkStatus {
+            switch checkStatus {
+            case .success: parts.append("checks passing")
+            case .failure: parts.append("checks failing")
+            case .pending: parts.append("checks pending")
+            case .unknown: break
+            }
+        }
+        if thread.events.count > 1 {
+            parts.append("\(thread.events.count) human updates")
+        }
+        if isUnread {
+            parts.append("unread")
+        }
+        return parts.joined(separator: ", ")
     }
 }
 

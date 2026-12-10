@@ -85,13 +85,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             unreadDotView = dot
         }
 
-        // Native NSPopover — 400 pt wide, dynamic height up to 560 pt, native macOS material
+        // Native NSPopover — 400 pt wide, dynamically sized to content up to 560 pt max
         let pop = NSPopover()
-        pop.contentSize = NSSize(width: 400, height: 480)
         pop.behavior = .transient
         pop.animates = true
         pop.delegate = self
-        pop.contentViewController = NSHostingController(rootView: MenuBarView())
+        let hostingController = NSHostingController(rootView: MenuBarView())
+        hostingController.sizingOptions = [.preferredContentSize]
+        pop.contentViewController = hostingController
         popover = pop
 
         // Reactively update menu bar dot & optional count
@@ -178,8 +179,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             PRDataStore.shared.startAutoRefresh()
         }
 
+        let hostingView = NSHostingView(rootView: setupView)
+        let naturalSize = hostingView.fittingSize
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: max(naturalSize.height, 340)),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -187,7 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         window.title = "GitHub PR Menu Bar Setup"
         window.isReleasedWhenClosed = false
         window.center()
-        window.contentView = NSHostingView(rootView: setupView)
+        window.contentView = hostingView
         window.delegate = self
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

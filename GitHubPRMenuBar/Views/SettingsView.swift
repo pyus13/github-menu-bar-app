@@ -60,24 +60,25 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Native-style macOS Preferences tab bar (avoids cramped TabView truncation)
+            // Native-style macOS Preferences tab bar with uniform icon frames
             HStack(spacing: 4) {
                 ForEach(SettingsTab.allCases) { tab in
                     Button {
                         selectedTab = tab
                     } label: {
-                        VStack(spacing: 3) {
+                        VStack(spacing: 4) {
                             Image(systemName: tab.symbol)
-                                .font(.title3)
+                                .imageScale(.large)
+                                .frame(width: 24, height: 24)
                             Text(tab.rawValue)
                                 .font(.caption)
                         }
-                        .foregroundColor(selectedTab == tab ? .accentColor : .secondary)
+                        .foregroundColor(selectedTab == tab ? .primary : .secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
                         .background(
                             RoundedRectangle(cornerRadius: 8)
-                                .fill(selectedTab == tab ? Color.accentColor.opacity(0.12) : Color.clear)
+                                .fill(selectedTab == tab ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear))
                         )
                         .contentShape(Rectangle())
                     }

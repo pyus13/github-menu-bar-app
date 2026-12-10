@@ -121,9 +121,10 @@ open /Applications/GitHubPRMenuBar.app
 
 ---
 
-## Releasing
+## Releasing & Optional OAuth Device Flow
 
-Tagging a version (e.g., `git tag v2.0.0 && git push origin v2.0.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds a Universal (`arm64` + `x86_64`) macOS app, packages `.dmg` and `.zip` artifacts with SHA-256 checksums, and publishes a GitHub Release automatically.
+- **OAuth Device Flow (optional):** To bundle a GitHub OAuth App for Device Flow sign-in, register an OAuth App on GitHub with Device Flow enabled and set `GITHUB_OAUTH_CLIENT_ID` in [`Config/OAuthConfig.xcconfig`](Config/OAuthConfig.xcconfig) before building. When left blank, the app hides Device Flow and presents GitHub CLI (`gh`) import and Personal Access Token sign-in cleanly.
+- **Automated Releases:** Tagging a version (e.g., `git tag v2.0.0 && git push origin v2.0.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds a Universal (`arm64` + `x86_64`) macOS app, packages `.dmg` and `.zip` artifacts with SHA-256 checksums, and publishes a GitHub Release automatically.
 
 ## License
 

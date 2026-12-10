@@ -80,6 +80,7 @@ struct PRGroupView: View {
                             pr: pr,
                             summary: summary,
                             showAuthorAvatar: false,
+                            showUnreadIndicator: false,
                             isUnread: dataStore.hasUnreadActivity(for: pr.id),
                             isSelected: selectedPRId == pr.id,
                             isExpanded: expandedPRIds.contains(pr.id),

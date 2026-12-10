@@ -58,24 +58,23 @@ struct SetupView: View {
             stepIndicatorHeader
             Divider()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    switch step {
-                    case .signIn:
-                        signInStepView
-                    case .repositories:
-                        repositoryAccessStepView
-                    case .notifications:
-                        notificationsStepView
-                    }
+            VStack(alignment: .leading, spacing: 16) {
+                switch step {
+                case .signIn:
+                    signInStepView
+                case .repositories:
+                    repositoryAccessStepView
+                case .notifications:
+                    notificationsStepView
                 }
-                .padding(24)
             }
+            .padding(24)
 
             Divider()
             footerActions
         }
-        .frame(width: 480, height: 520)
+        .frame(width: 480)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             enterpriseHostInput = settings.enterpriseHost
             if detectedGHSession == nil {
@@ -147,7 +146,7 @@ struct SetupView: View {
 
     private func stepColor(for item: Step) -> Color {
         if item.rawValue < step.rawValue { return .green }
-        if item == step { return .accentColor }
+        if item == step { return .primary }
         return Color.primary.opacity(0.1)
     }
 
@@ -171,7 +170,7 @@ struct SetupView: View {
                     HStack(spacing: 12) {
                         Image(systemName: "terminal.fill")
                             .font(.title2)
-                            .foregroundColor(.accentColor)
+                            .foregroundColor(.secondary)
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Use your GitHub CLI sign-in\(ghSession.login.map { " · @\($0)" } ?? "")")
@@ -198,12 +197,11 @@ struct SetupView: View {
                     .disabled(isValidatingAuth)
                 }
                 .padding(16)
-                .background(Color.accentColor.opacity(0.08))
+                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(Color.accentColor.opacity(0.25), lineWidth: 1)
+                        .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
                 )
-                .cornerRadius(8)
 
                 Text("Other ways to sign in")
                     .font(.caption)
@@ -282,13 +280,13 @@ struct SetupView: View {
                 }
             }
 
-            // GitHub Enterprise option
+            // GitHub Enterprise option (same size as PAT link)
             VStack(alignment: .leading, spacing: 8) {
                 Button("GitHub Enterprise…") {
                     showEnterpriseField.toggle()
                 }
                 .buttonStyle(.link)
-                .font(.caption)
+                .font(.callout)
 
                 if showEnterpriseField {
                     TextField("github.mycompany.com (leave blank for github.com)", text: $enterpriseHostInput)

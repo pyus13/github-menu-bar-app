@@ -14,6 +14,7 @@ final class PRDataStore: ObservableObject {
     @Published var currentUser: GitHubUser?
     @Published var allPRs: [PullRequest] = []
     @Published var inboxItems: [InboxItem] = []
+    @Published var inboxThreads: [InboxThreadGroup] = []
     @Published var reviewPRs: [PullRequest] = []
     @Published var mineGroupedPRs: [PRGroup: [PullRequest]] = [:]
     @Published var summariesByPRId: [Int: PRReviewSummary] = [:]
@@ -218,18 +219,63 @@ final class PRDataStore: ObservableObject {
             }
         }
 
-        // Deduplicate & sort Inbox newest first
+        // Deduplicate & sort Inbox newest first, then group one row per PR
         var seenInboxIds = Set<String>()
         let uniqueInbox = newInbox
             .sorted { $0.timestamp > $1.timestamp }
             .filter { seenInboxIds.insert($0.id).inserted }
 
+        var eventsByPRId: [Int: [InboxItem]] = [:]
+        var prOrder: [Int] = []
+        for item in uniqueInbox {
+            if eventsByPRId[item.prId] == nil {
+                prOrder.append(item.prId)
+            }
+            eventsByPRId[item.prId, default: []].append(item)
+        }
+
+        let groupedThreads: [InboxThreadGroup] = prOrder.compactMap { prId in
+            guard let events = eventsByPRId[prId], let latest = events.first else { return nil }
+            let strongest = events.max { lhs, rhs in
+                if lhs.kind.verdictPriority != rhs.kind.verdictPriority {
+                    return lhs.kind.verdictPriority < rhs.kind.verdictPriority
+                }
+                return lhs.timestamp < rhs.timestamp
+            } ?? latest
+
+            let latestExcerpt = events.first(where: { !$0.excerpt.isEmpty && $0.excerpt != $0.prTitle })?.excerpt ?? ""
+            var otherActors: [String] = []
+            for ev in events.dropFirst() {
+                let login = ev.actor.login
+                if login.caseInsensitiveCompare(latest.actor.login) != .orderedSame,
+                   !otherActors.contains(where: { $0.caseInsensitiveCompare(login) == .orderedSame }) {
+                    otherActors.append(login)
+                }
+            }
+
+            return InboxThreadGroup(
+                prId: prId,
+                prNumber: latest.prNumber,
+                prTitle: latest.prTitle,
+                repositoryName: latest.repositoryName,
+                prUrl: latest.prUrl,
+                latestItem: latest,
+                strongestKind: strongest.kind,
+                latestCommentExcerpt: latestExcerpt,
+                otherActorLogins: otherActors,
+                events: events
+            )
+        }
+
         self.summariesByPRId = newSummaries
         self.totalHiddenBotsCount = hiddenBotTotal
         self.inboxItems = uniqueInbox
+        self.inboxThreads = groupedThreads
         self.reviewPRs = newReviewPRs.sorted { $0.updatedAt > $1.updatedAt }
         self.mineGroupedPRs = newMineGroups
-        self.unreadInboxCount = uniqueInbox.filter { !readIds.contains($0.id) }.count
+        self.unreadInboxCount = groupedThreads.filter { thread in
+            thread.activityIds.contains { !readIds.contains($0) }
+        }.count
     }
 
     private func extractHumanInboxItems(
@@ -356,6 +402,16 @@ final class PRDataStore: ObservableObject {
 
     func isUnread(_ item: InboxItem) -> Bool {
         !AppSettings.shared.readActivityIds.contains(item.id)
+    }
+
+    func isUnread(_ thread: InboxThreadGroup) -> Bool {
+        let readIds = AppSettings.shared.readActivityIds
+        return thread.activityIds.contains { !readIds.contains($0) }
+    }
+
+    func markRead(thread: InboxThreadGroup) {
+        AppSettings.shared.markRead(thread.activityIds)
+        recomputeDerivedState()
     }
 
     func hasUnreadActivity(for prId: Int) -> Bool {
@@ -531,6 +587,7 @@ final class PRDataStore: ObservableObject {
     func resetAllData() {
         allPRs = []
         inboxItems = []
+        inboxThreads = []
         reviewPRs = []
         for group in PRGroup.allCases { mineGroupedPRs[group] = [] }
         summariesByPRId = [:]

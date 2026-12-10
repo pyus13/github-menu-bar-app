@@ -10,68 +10,89 @@ enum ScreenshotRenderer {
         let store = PRDataStore.shared
         let settings = AppSettings.shared
 
-        // Populate rich representative dataset for visual verification (non-destructive: restore cache untouched by using in-memory state)
-        populateSampleData(into: store)
+        // Save/restore read IDs so preview rendering never mutates real user state
+        let savedReadIds = settings.readActivityIds
+        defer {
+            settings.readActivityIds = savedReadIds
+        }
 
-        let scenarios: [(name: String, width: CGFloat, height: CGFloat, builder: () -> AnyView)] = [
-            ("inbox", 400, 520, {
+        populateSampleData(into: store, settings: settings)
+
+        // Log the exact VoiceOver / Accessibility label for Inbox row 2 (index 1)
+        if store.inboxThreads.count > 1 {
+            let row2 = store.inboxThreads[1]
+            let row2PR = store.pr(withId: row2.prId)
+            let row2Unread = store.isUnread(row2)
+            let label = InboxRowView.accessibilityLabel(for: row2, pr: row2PR, isUnread: row2Unread)
+            let captionURL = dirURL.appendingPathComponent("voiceover_row2.txt")
+            try? label.write(to: captionURL, atomically: true, encoding: .utf8)
+        }
+
+        let scenarios: [(name: String, width: CGFloat, maxHeight: CGFloat, builder: () -> AnyView)] = [
+            ("inbox", 400, 560, {
                 store.appError = nil
                 store.isInitialLoading = false
-                populateSampleData(into: store)
+                populateSampleData(into: store, settings: settings)
                 return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .inbox))
+            }),
+            ("inbox_focus_row2", 400, 560, {
+                store.appError = nil
+                store.isInitialLoading = false
+                populateSampleData(into: store, settings: settings)
+                return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .inbox, initialSelectedRowIndex: 1))
             }),
             ("inbox_expanded", 400, 560, {
                 store.appError = nil
                 store.isInitialLoading = false
-                populateSampleData(into: store)
+                populateSampleData(into: store, settings: settings)
                 return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .inbox, initialExpandedPRIds: [3021]))
             }),
-            ("review", 400, 440, {
+            ("review", 400, 560, {
                 store.appError = nil
                 store.isInitialLoading = false
-                populateSampleData(into: store)
+                populateSampleData(into: store, settings: settings)
                 return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .review))
             }),
-            ("mine", 400, 540, {
+            ("mine", 400, 560, {
                 store.appError = nil
                 store.isInitialLoading = false
-                populateSampleData(into: store)
+                populateSampleData(into: store, settings: settings)
                 return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .mine))
             }),
             ("mine_expanded", 400, 560, {
                 store.appError = nil
                 store.isInitialLoading = false
-                populateSampleData(into: store)
+                populateSampleData(into: store, settings: settings)
                 return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .mine, initialExpandedPRIds: [3021]))
             }),
-            ("empty_inbox", 400, 320, {
+            ("empty_inbox", 400, 560, {
                 store.appError = nil
                 store.isInitialLoading = false
                 store.allPRs = []
                 store.recomputeDerivedState()
                 return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .inbox))
             }),
-            ("empty_review", 400, 320, {
+            ("empty_review", 400, 560, {
                 store.appError = nil
                 store.isInitialLoading = false
                 store.allPRs = []
                 store.recomputeDerivedState()
                 return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .review))
             }),
-            ("empty_mine", 400, 320, {
+            ("empty_mine", 400, 560, {
                 store.appError = nil
                 store.isInitialLoading = false
                 store.allPRs = []
                 store.recomputeDerivedState()
                 return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .mine))
             }),
-            ("offline", 400, 500, {
-                populateSampleData(into: store)
+            ("offline", 400, 560, {
+                populateSampleData(into: store, settings: settings)
                 store.appError = .offline(lastUpdated: Date().addingTimeInterval(-900))
                 return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .inbox))
             }),
-            ("sign_in_expired", 400, 500, {
-                populateSampleData(into: store)
+            ("sign_in_expired", 400, 560, {
+                populateSampleData(into: store, settings: settings)
                 store.appError = .unauthorized
                 return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .inbox))
             }),
@@ -82,25 +103,26 @@ enum ScreenshotRenderer {
                 ))
             }),
             ("settings", 520, 480, {
-                populateSampleData(into: store)
+                populateSampleData(into: store, settings: settings)
                 return AnyView(SettingsView(initialTab: .general))
             })
         ]
 
-        let appearances: [(suffix: String, appearance: NSAppearance.Name, bgColor: NSColor)] = [
-            ("light", .aqua, .windowBackgroundColor),
-            ("dark", .darkAqua, .windowBackgroundColor)
+        let appearances: [(suffix: String, appearance: NSAppearance.Name)] = [
+            ("light", .aqua),
+            ("dark", .darkAqua)
         ]
 
         for scenario in scenarios {
             for mode in appearances {
                 let view = scenario.builder()
-                    .background(Color(nsColor: mode.bgColor))
+                    .environment(\.controlActiveState, .key)
+                    .background(Color(nsColor: .windowBackgroundColor))
                 let fileURL = dirURL.appendingPathComponent("\(scenario.name)_\(mode.suffix).png")
                 render(
                     view: view,
                     width: scenario.width,
-                    height: scenario.height,
+                    maxHeight: scenario.maxHeight,
                     appearanceName: mode.appearance,
                     to: fileURL
                 )
@@ -111,17 +133,24 @@ enum ScreenshotRenderer {
     private static func render<V: View>(
         view: V,
         width: CGFloat,
-        height: CGFloat,
+        maxHeight: CGFloat,
         appearanceName: NSAppearance.Name,
         to url: URL
     ) {
         let appearance = NSAppearance(named: appearanceName)
         let hostingView = NSHostingView(rootView: view)
         hostingView.appearance = appearance
-        hostingView.frame = NSRect(x: 0, y: 0, width: width, height: height)
+
+        // Compute natural content height so popovers & Setup fit content cleanly (up to maxHeight)
+        hostingView.frame = NSRect(x: 0, y: 0, width: width, height: maxHeight)
+        hostingView.layoutSubtreeIfNeeded()
+        let naturalHeight = hostingView.fittingSize.height
+        let finalHeight = max(180, min(maxHeight, naturalHeight > 0 ? naturalHeight : maxHeight))
+
+        hostingView.frame = NSRect(x: 0, y: 0, width: width, height: finalHeight)
 
         let window = NSWindow(
-            contentRect: NSRect(x: -2000, y: -2000, width: width, height: height),
+            contentRect: NSRect(x: -2000, y: -2000, width: width, height: finalHeight),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -140,7 +169,7 @@ enum ScreenshotRenderer {
         window.orderOut(nil)
     }
 
-    private static func populateSampleData(into store: PRDataStore) {
+    private static func populateSampleData(into store: PRDataStore, settings: AppSettings) {
         let now = Date()
         let me = GitHubUser(id: 1, login: "pyus13", avatarUrl: "", typeName: "User")
         let alice = GitHubUser(id: 2, login: "alice", avatarUrl: "", typeName: "User")
@@ -159,7 +188,7 @@ enum ScreenshotRenderer {
             draft: false,
             user: me,
             createdAt: now.addingTimeInterval(-3600 * 30),
-            updatedAt: now.addingTimeInterval(-3600 * 2),
+            updatedAt: now.addingTimeInterval(-1800),
             mergedAt: nil,
             repositoryName: "acme/mobile-app",
             isRepositoryPrivate: true,
@@ -300,6 +329,9 @@ enum ScreenshotRenderer {
             checkStatus: .success,
             isAuthoredByCurrentUser: true
         )
+
+        // Mark #3028 and #3014 as read so screenshots clearly contrast unread (bold + blue dot) vs read (regular)
+        settings.readActivityIds = ["rev-3", "req-3014-bob"]
 
         store.currentUser = me
         store.allPRs = [pr1, pr2, pr3, pr4, pr5, pr6]

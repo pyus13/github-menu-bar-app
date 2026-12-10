@@ -5,11 +5,11 @@ struct MenuBarView: View {
     @ObservedObject var dataStore: PRDataStore
     @ObservedObject var settings: AppSettings
 
-    @State private var selectedTab: PopoverTab = .inbox
+    @State private var selectedTab: PopoverTab
     @State private var searchText: String = ""
     @State private var isSearchVisible: Bool = false
-    @State private var selectedRowIndex: Int? = nil
-    @State private var expandedPRIds: Set<Int> = []
+    @State private var selectedRowIndex: Int?
+    @State private var expandedPRIds: Set<Int>
     @State private var showingFailedReposPopover: Bool = false
     @FocusState private var isSearchFieldFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -19,12 +19,23 @@ struct MenuBarView: View {
         dataStore: PRDataStore? = nil,
         settings: AppSettings = .shared,
         initialTab: PopoverTab = .inbox,
-        initialExpandedPRIds: Set<Int> = []
+        initialExpandedPRIds: Set<Int> = [],
+        initialSelectedRowIndex: Int? = nil
     ) {
         self.dataStore = dataStore ?? .shared
         self.settings = settings
         self._selectedTab = State(initialValue: initialTab)
         self._expandedPRIds = State(initialValue: initialExpandedPRIds)
+        self._selectedRowIndex = State(initialValue: initialSelectedRowIndex)
+    }
+
+    private var isAuthExpired: Bool {
+        dataStore.appError?.requiresReauth == true
+    }
+
+    private var isOffline: Bool {
+        if case .offline = dataStore.appError { return true }
+        return false
     }
 
     var body: some View {
@@ -42,15 +53,17 @@ struct MenuBarView: View {
                 Divider()
 
                 contentArea
-                    .opacity(dataStore.appError?.requiresReauth == true ? 0.45 : 1.0)
-                    .allowsHitTesting(dataStore.appError?.requiresReauth != true)
+                    .opacity(isAuthExpired ? 0.45 : 1.0)
+                    .allowsHitTesting(!isAuthExpired)
+
+                Spacer(minLength: 0)
 
                 Divider()
 
                 footerBar
             }
             .frame(width: 400)
-            .frame(maxHeight: 560)
+            .frame(maxHeight: 560, alignment: .top)
             .background(keyboardShortcutsLayer)
         }
     }
@@ -71,6 +84,7 @@ struct MenuBarView: View {
                 .buttonStyle(.link)
                 .font(.caption)
                 .frame(minHeight: 24)
+                .disabled(isAuthExpired)
                 .keyboardShortcut("a", modifiers: [.command, .shift])
             }
 
@@ -88,8 +102,9 @@ struct MenuBarView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundColor(.secondary)
-                .help("Refresh (⌘R)")
+                .foregroundColor(isAuthExpired ? .secondary.opacity(0.4) : .secondary)
+                .disabled(isAuthExpired)
+                .help(isOffline ? "Offline — click to retry (⌘R)" : "Refresh (⌘R)")
                 .keyboardShortcut("r", modifiers: .command)
             }
 
@@ -130,7 +145,7 @@ struct MenuBarView: View {
 
     private var tabSegmentedControl: some View {
         Picker("View", selection: $selectedTab) {
-            tabLabel("Inbox", count: dataStore.unreadInboxCount > 0 ? dataStore.unreadInboxCount : filteredInboxItems.count)
+            tabLabel("Inbox", count: dataStore.unreadInboxCount > 0 ? dataStore.unreadInboxCount : filteredInboxThreads.count)
                 .tag(PopoverTab.inbox)
             tabLabel("Review", count: filteredReviewPRs.count)
                 .tag(PopoverTab.review)
@@ -219,6 +234,12 @@ struct MenuBarView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+            } else if case .offline = error {
+                Button("Retry") {
+                    Task { await dataStore.refresh(manual: true) }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
         }
         .padding(.horizontal, 12)
@@ -286,8 +307,8 @@ struct MenuBarView: View {
 
     @ViewBuilder
     private var inboxTabContent: some View {
-        let items = filteredInboxItems
-        if items.isEmpty {
+        let threads = filteredInboxThreads
+        if threads.isEmpty {
             emptyStateView(
                 symbol: "tray",
                 title: searchText.isEmpty ? "You're all caught up" : "No matching activity",
@@ -298,20 +319,20 @@ struct MenuBarView: View {
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                        let pr = dataStore.pr(withId: item.prId)
+                    ForEach(Array(threads.enumerated()), id: \.element.id) { idx, thread in
+                        let pr = dataStore.pr(withId: thread.prId)
                         let summary = pr.flatMap { dataStore.summariesByPRId[$0.id] }
                         InboxRowView(
-                            item: item,
+                            thread: thread,
                             pr: pr,
                             summary: summary,
-                            isUnread: dataStore.isUnread(item),
+                            isUnread: dataStore.isUnread(thread),
                             isSelected: selectedRowIndex == idx,
-                            isExpanded: expandedPRIds.contains(item.prId),
-                            onOpen: { openInboxItem(item) },
-                            onToggleExpand: { toggleExpanded(item.prId) },
-                            onMarkRead: { dataStore.markRead(item: item) },
-                            onToggleMute: { dataStore.toggleMute(prId: item.prId) },
+                            isExpanded: expandedPRIds.contains(thread.prId),
+                            onOpen: { openInboxThread(thread) },
+                            onToggleExpand: { toggleExpanded(thread.prId) },
+                            onMarkRead: { dataStore.markRead(thread: thread) },
+                            onToggleMute: { dataStore.toggleMute(prId: thread.prId) },
                             dataStore: dataStore
                         )
                     }
@@ -344,7 +365,8 @@ struct MenuBarView: View {
                             pr: pr,
                             summary: summary,
                             showAuthorAvatar: true,
-                            isUnread: dataStore.hasUnreadActivity(for: pr.id),
+                            showUnreadIndicator: false,
+                            isUnread: false,
                             isSelected: selectedRowIndex == idx,
                             isExpanded: expandedPRIds.contains(pr.id),
                             isMuted: settings.mutedPRIds.contains(pr.id),
@@ -449,18 +471,20 @@ struct MenuBarView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 24)
-        .padding(.vertical, 36)
+        .padding(.vertical, 32)
     }
 
     private var missingRepoFooterLink: some View {
-        HStack {
+        HStack(spacing: 4) {
             Spacer()
-            Button("Missing a repo? Add access") {
+            Text("Missing a repo?")
+                .font(.caption)
+                .foregroundColor(.secondary)
+            Button("Add access") {
                 openSettingsWindow(tab: .accounts)
             }
             .buttonStyle(.link)
             .font(.caption)
-            .foregroundColor(.secondary)
             .frame(minHeight: 24)
             Spacer()
         }
@@ -500,7 +524,6 @@ struct MenuBarView: View {
                 }
                 .buttonStyle(.link)
                 .font(.caption)
-                .foregroundColor(.orange)
                 .popover(isPresented: $showingFailedReposPopover, arrowEdge: .top) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Repositories that failed to load")
@@ -523,16 +546,17 @@ struct MenuBarView: View {
 
     // MARK: - Filtering & Keyboard Navigation
 
-    private var filteredInboxItems: [InboxItem] {
+    private var filteredInboxThreads: [InboxThreadGroup] {
         guard !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return dataStore.inboxItems
+            return dataStore.inboxThreads
         }
         let q = searchText.lowercased()
-        return dataStore.inboxItems.filter {
-            $0.prTitle.lowercased().contains(q)
-                || $0.repositoryName.lowercased().contains(q)
-                || $0.actor.login.lowercased().contains(q)
-                || "#\($0.prNumber)".contains(q)
+        return dataStore.inboxThreads.filter { thread in
+            thread.prTitle.lowercased().contains(q)
+                || thread.repositoryName.lowercased().contains(q)
+                || thread.latestItem.actor.login.lowercased().contains(q)
+                || thread.otherActorLogins.contains(where: { $0.lowercased().contains(q) })
+                || "#\(String(thread.prNumber))".contains(q)
         }
     }
 
@@ -561,13 +585,13 @@ struct MenuBarView: View {
             $0.title.lowercased().contains(q)
                 || $0.repositoryName.lowercased().contains(q)
                 || $0.user.login.lowercased().contains(q)
-                || "#\($0.number)".contains(q)
+                || "#\(String($0.number))".contains(q)
         }
     }
 
     private var currentRowCount: Int {
         switch selectedTab {
-        case .inbox: return filteredInboxItems.count
+        case .inbox: return filteredInboxThreads.count
         case .review: return filteredReviewPRs.count
         case .mine: return flatMinePRs.count
         }
@@ -628,8 +652,8 @@ struct MenuBarView: View {
         guard let idx = selectedRowIndex else { return }
         switch selectedTab {
         case .inbox:
-            let items = filteredInboxItems
-            if idx < items.count { openInboxItem(items[idx]) }
+            let threads = filteredInboxThreads
+            if idx < threads.count { openInboxThread(threads[idx]) }
         case .review:
             let prs = filteredReviewPRs
             if idx < prs.count { openPR(prs[idx]) }
@@ -643,8 +667,8 @@ struct MenuBarView: View {
         guard let idx = selectedRowIndex else { return }
         switch selectedTab {
         case .inbox:
-            let items = filteredInboxItems
-            if idx < items.count { toggleExpanded(items[idx].prId) }
+            let threads = filteredInboxThreads
+            if idx < threads.count { toggleExpanded(threads[idx].prId) }
         case .review:
             let prs = filteredReviewPRs
             if idx < prs.count { toggleExpanded(prs[idx].id) }
@@ -664,9 +688,9 @@ struct MenuBarView: View {
         }
     }
 
-    private func openInboxItem(_ item: InboxItem) {
-        dataStore.markRead(item: item)
-        if let url = URL(string: item.targetUrl) {
+    private func openInboxThread(_ thread: InboxThreadGroup) {
+        dataStore.markRead(thread: thread)
+        if let url = URL(string: thread.targetUrl) {
             NSWorkspace.shared.open(url)
             closePopover()
         }

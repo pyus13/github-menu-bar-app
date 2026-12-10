@@ -216,6 +216,23 @@ enum InboxItemKind: String, Codable, Hashable {
         }
     }
 
+    var shortVerb: String {
+        switch self {
+        case .comment:
+            return "commented"
+        case .threadReply:
+            return "replied"
+        case .reviewRequested:
+            return "requested review"
+        case .approved:
+            return "approved"
+        case .changesRequested:
+            return "requested changes"
+        case .reviewCommented:
+            return "reviewed"
+        }
+    }
+
     var badgeText: String {
         switch self {
         case .comment:
@@ -232,6 +249,15 @@ enum InboxItemKind: String, Codable, Hashable {
             return "Reviewed"
         }
     }
+
+    var verdictPriority: Int {
+        switch self {
+        case .changesRequested: return 4
+        case .reviewRequested: return 3
+        case .approved: return 2
+        case .reviewCommented, .threadReply, .comment: return 1
+        }
+    }
 }
 
 struct InboxItem: Identifiable, Hashable, Codable {
@@ -246,6 +272,46 @@ struct InboxItem: Identifiable, Hashable, Codable {
     let actor: GitHubUser
     let excerpt: String
     let timestamp: Date
+}
+
+/// One grouped Inbox row per PR (newest human event + strongest verdict + all human events for expanded view)
+struct InboxThreadGroup: Identifiable, Hashable {
+    var id: Int { prId }
+    let prId: Int
+    let prNumber: Int
+    let prTitle: String
+    let repositoryName: String
+    let prUrl: String
+    let latestItem: InboxItem
+    let strongestKind: InboxItemKind
+    let latestCommentExcerpt: String
+    let otherActorLogins: [String]
+    let events: [InboxItem]
+
+    var activityIds: [String] {
+        events.map(\.id)
+    }
+
+    var timestamp: Date {
+        latestItem.timestamp
+    }
+
+    var targetUrl: String {
+        latestItem.targetUrl
+    }
+
+    /// Clean line 2 copy, e.g. "carol requested changes · alice, bob +2 · acme/mobile-app #3021 · 2h"
+    var subtitleLine: String {
+        var actorClause = "\(latestItem.actor.login) \(latestItem.kind.shortVerb)"
+        if !otherActorLogins.isEmpty {
+            let shown = otherActorLogins.prefix(2).joined(separator: ", ")
+            let extraEvents = max(0, events.count - 1)
+            actorClause += " · \(shown) +\(extraEvents)"
+        } else if events.count > 1 {
+            actorClause += " (+\(events.count - 1))"
+        }
+        return "\(actorClause) · \(repositoryName) #\(String(prNumber))"
+    }
 }
 
 // MARK: - Repository & Organization Models

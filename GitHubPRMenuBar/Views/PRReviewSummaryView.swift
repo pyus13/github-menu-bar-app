@@ -4,6 +4,7 @@ import AppKit
 struct PRReviewSummaryView: View {
     let pr: PullRequest
     let summary: PRReviewSummary
+    var recentHumanEvents: [InboxItem] = []
     @ObservedObject var dataStore: PRDataStore
     @State private var showingHiddenBots: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -26,21 +27,52 @@ struct PRReviewSummaryView: View {
                 summaryRow(label: "Threads") {
                     HStack(spacing: 4) {
                         Text("\(summary.unresolvedHumanThreads) unresolved")
+                            .foregroundColor(.primary)
                             .monospacedDigit()
                         if summary.unresolvedThreadsWaitingOnUser > 0 {
                             Text("·")
                                 .foregroundColor(.secondary)
-                            Text("\(summary.unresolvedThreadsWaitingOnUser) waiting on you")
-                                .foregroundColor(.orange)
-                                .monospacedDigit()
+                            HStack(spacing: 3) {
+                                Image(systemName: "clock")
+                                    .font(.caption2)
+                                    .foregroundColor(.orange)
+                                Text("\(summary.unresolvedThreadsWaitingOnUser) waiting on you")
+                                    .foregroundColor(.secondary)
+                                    .monospacedDigit()
+                            }
                         }
                     }
                     .font(.caption)
                 }
             }
 
-            // 3. Latest Human Comment Excerpt
-            if let latest = summary.latestHumanComment {
+            // 3. Individual Human Activity Timeline (when expanded from Inbox with multiple events)
+            if recentHumanEvents.count > 1 {
+                summaryRow(label: "Activity") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(recentHumanEvents.prefix(5)) { event in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text("\(event.actor.login) \(event.kind.shortVerb)")
+                                    .font(.caption)
+                                    .fontWeight(.medium)
+                                    .foregroundColor(.primary)
+                                if !event.excerpt.isEmpty && event.excerpt != event.prTitle {
+                                    Text("— \"\(event.excerpt)\"")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                Text(PRItemView.shortRelativeTime(from: event.timestamp))
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
+                }
+            } else if let latest = summary.latestHumanComment {
+                // 3b. Latest Human Comment Excerpt
                 summaryRow(label: "Latest") {
                     HStack(alignment: .top, spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -87,7 +119,7 @@ struct PRReviewSummaryView: View {
                         .foregroundColor(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else if ReviewSummarizer.isOnDeviceSummarizationAvailable && (!summary.isEmpty) {
+            } else if ReviewSummarizer.isOnDeviceSummarizationAvailable && !summary.isEmpty {
                 summaryRow(label: "Summary") {
                     if dataStore.summarizingPRIds.contains(pr.id) {
                         HStack(spacing: 6) {
@@ -211,7 +243,7 @@ struct PRReviewSummaryView: View {
 
     @ViewBuilder
     private func summaryRow<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(label)
                 .font(.caption)
                 .fontWeight(.medium)
@@ -227,18 +259,19 @@ struct PRReviewSummaryView: View {
         HStack(spacing: 3) {
             switch reviewer.state {
             case .approved:
-                Image(systemName: "checkmark")
+                Image(systemName: "checkmark.circle.fill")
                     .foregroundColor(.green)
-                    .font(.caption2.weight(.semibold))
+                    .font(.caption2)
                 Text(reviewer.login)
                     .font(.caption)
+                    .foregroundColor(.primary)
             case .changesRequested:
-                Image(systemName: "xmark")
+                Image(systemName: "xmark.circle.fill")
                     .foregroundColor(.red)
-                    .font(.caption2.weight(.semibold))
+                    .font(.caption2)
                 Text("\(reviewer.login) (changes requested)")
                     .font(.caption)
-                    .foregroundColor(.red)
+                    .foregroundColor(.secondary)
             case .pending:
                 Image(systemName: "circle")
                     .foregroundColor(.secondary)
