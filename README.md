@@ -12,6 +12,7 @@ Filter out bot noise, summarize reviews at a glance, and get notified only when 
 [![Build](https://github.com/pyus13/github-menu-bar-app/actions/workflows/ci.yml/badge.svg)](https://github.com/pyus13/github-menu-bar-app/actions/workflows/ci.yml)
 ![macOS 13+](https://img.shields.io/badge/macOS-13%2B-4338CA?logo=apple&logoColor=white)
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-Native-F97316?logo=swift&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-4338CA)](LICENSE)
 [![Releases](https://img.shields.io/github/v/release/pyus13/github-menu-bar-app?label=Release&color=4338CA)](https://github.com/pyus13/github-menu-bar-app/releases)
 
 <br />
@@ -142,3 +143,9 @@ See [SECURITY.md](SECURITY.md) for reporting vulnerabilities and [CONTRIBUTING.m
 
 - **OAuth Device Flow (optional):** To enable Device Flow in your own builds, register a GitHub OAuth App with Device Flow enabled and set `GITHUB_OAUTH_CLIENT_ID` in [`Config/OAuthConfig.xcconfig`](Config/OAuthConfig.xcconfig). When blank, Device Flow stays hidden and users sign in via `gh` CLI or PAT.
 - **Automated Releases:** Pushing a version tag (e.g., `git tag v2.0.0 && git push origin v2.0.0`) runs [`.github/workflows/release.yml`](.github/workflows/release.yml) to build a Universal (`arm64` + `x86_64`) app, package `.dmg` and `.zip` archives with SHA-256 checksums, and publish a GitHub Release.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
