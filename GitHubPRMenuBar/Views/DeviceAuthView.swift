@@ -1,93 +1,104 @@
 import SwiftUI
+import AppKit
 
 struct DeviceAuthView: View {
-    @Environment(\.dismiss) var dismiss
+    @Environment(\.dismiss) private var dismiss
     @State private var userCode: String = ""
     @State private var verificationUri: String = ""
-    @State private var expiresIn: Int = 900
     @State private var isPolling: Bool = false
+    @State private var isSuccess: Bool = false
     @State private var errorMessage: String?
     @State private var timeRemaining: Int = 900
-    @State private var timer: Timer?
+    @State private var countdownTimer: Timer?
+    @State private var copiedFeedback: Bool = false
 
-    var onSuccess: () -> Void
+    var onSuccess: (GitHubUser?) -> Void
 
     var body: some View {
-        VStack(spacing: 20) {
-            Image(systemName: "shield.checkmark.fill")
-                .font(.system(size: 50))
-                .foregroundColor(.blue)
+        VStack(spacing: 16) {
+            Image(systemName: isSuccess ? "checkmark.circle.fill" : "person.badge.key.fill")
+                .font(.largeTitle)
+                .foregroundColor(isSuccess ? .green : .accentColor)
 
-            Text("Device Authentication")
-                .font(.title)
-                .bold()
+            Text(isSuccess ? "Signed in to GitHub" : "Sign in with GitHub")
+                .font(.title2)
+                .fontWeight(.semibold)
 
-            Text("Enter the code below on GitHub to authorize")
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-
-            // User Code Display
-            if !userCode.isEmpty {
-                VStack(spacing: 12) {
-                    Text("Your Code:")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-
-                    Text(userCode)
-                        .font(.system(size: 32, weight: .bold, design: .monospaced))
-                        .foregroundColor(.primary)
-                        .padding()
-                        .background(Color.gray.opacity(0.1))
-                        .cornerRadius(8)
-
-                    HStack(spacing: 12) {
-                        Button("Copy Code") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(userCode, forType: .string)
-                        }
-                        .buttonStyle(.bordered)
-
-                        Button("Open GitHub") {
-                            if let url = URL(string: verificationUri) {
-                                NSWorkspace.shared.open(url)
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-
-                    // Countdown timer
-                    HStack {
-                        Image(systemName: "clock")
-                        Text("Expires in \(formatTime(timeRemaining))")
-                    }
-                    .font(.caption)
-                    .foregroundColor(timeRemaining < 120 ? .red : .secondary)
-                }
-            }
-
-            if isPolling {
-                ProgressView("Waiting for authorization...")
-                    .padding()
-            }
-
-            if let error = errorMessage {
-                Text(error)
-                    .font(.caption)
-                    .foregroundColor(.red)
+            if !isSuccess {
+                Text("Enter this code in your browser to authorize GitHub PR Menu Bar.")
+                    .font(.callout)
+                    .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
             }
 
+            if !userCode.isEmpty && !isSuccess {
+                VStack(spacing: 12) {
+                    Text(userCode)
+                        .font(.title.monospaced().weight(.bold))
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        .background(Color.primary.opacity(0.06))
+                        .cornerRadius(8)
+                        .textSelection(.enabled)
+
+                    Button {
+                        copyAndOpenGitHub()
+                    } label: {
+                        Label(
+                            copiedFeedback ? "Code copied — opening GitHub…" : "Copy code & open GitHub",
+                            systemImage: "doc.on.doc"
+                        )
+                        .frame(minWidth: 220)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock")
+                            .font(.caption)
+                        Text("Expires in \(formatTime(timeRemaining))")
+                            .font(.caption)
+                            .monospacedDigit()
+                    }
+                    .foregroundColor(timeRemaining < 120 ? .orange : .secondary)
+                }
+            }
+
+            if isPolling && !isSuccess {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Waiting for you to approve in the browser…")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack(spacing: 12) {
-                Button("Cancel") {
+                Button(isSuccess ? "Continue" : "Cancel") {
                     cleanup()
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
+
+                if errorMessage != nil && GitHubOAuthManager.shared.isDeviceFlowConfigured {
+                    Button("Try Again") {
+                        startDeviceFlow()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
             }
         }
-        .padding(30)
-        .frame(width: 500)
+        .padding(24)
+        .frame(width: 420)
         .onAppear {
             startDeviceFlow()
         }
@@ -96,104 +107,82 @@ struct DeviceAuthView: View {
         }
     }
 
+    private func copyAndOpenGitHub() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(userCode, forType: .string)
+        copiedFeedback = true
+        if let url = URL(string: verificationUri) {
+            NSWorkspace.shared.open(url)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            copiedFeedback = false
+        }
+    }
+
     private func startDeviceFlow() {
+        errorMessage = nil
+        isPolling = true
+
         Task {
             do {
-                // Request device codes
-                print("🔐 Requesting device codes...")
                 let response = try await GitHubOAuthManager.shared.startDeviceFlow()
-                print("✅ Device codes received: \(response.userCode)")
-
                 await MainActor.run {
                     userCode = response.userCode
                     verificationUri = response.verificationUri
-                    expiresIn = response.expiresIn
                     timeRemaining = response.expiresIn
-                    isPolling = true
-                    errorMessage = nil  // Clear any previous errors
-                    startTimer()
+                    startCountdown()
                 }
 
-                // Start polling
-                print("🔄 Starting to poll for authorization...")
-                let accessToken = try await GitHubOAuthManager.shared.startPolling(timeout: TimeInterval(response.expiresIn))
-                print("✅ Access token received!")
+                let token = try await GitHubOAuthManager.shared.startPolling(timeout: TimeInterval(response.expiresIn))
+                TokenManager.shared.saveToken(token)
+                AppSettings.shared.authMethod = .deviceFlow
+                GitHubAPIClient.shared.clearCache()
+                let user = await GitHubAPIClient.shared.validateToken()
 
-                // Save token and complete setup
                 await MainActor.run {
-                    print("💾 Saving token...")
-                    _ = TokenManager.shared.saveToken(accessToken)
-                    UserDefaults.standard.set("device", forKey: "authType")
-
-                    let provider = PATAuthProvider()
-                    GitHubAPIClient.shared.switchAuthProvider(provider)
-
-                    print("✅ Authentication complete!")
-                    cleanup()
-                    dismiss()
-
-                    // Call onSuccess after dismiss to avoid UI issues
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                        onSuccess()
+                    isPolling = false
+                    isSuccess = true
+                    stopCountdown()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        dismiss()
+                        onSuccess(user)
                     }
                 }
-            } catch DeviceFlowError.deviceFlowDisabled {
-                await MainActor.run {
-                    isPolling = false
-                    errorMessage = "Device flow is not enabled for this GitHub App.\nPlease enable it at github.com/settings/apps"
-                    print("❌ Device flow not enabled in GitHub App settings")
-                }
-            } catch DeviceFlowError.expiredToken {
-                await MainActor.run {
-                    isPolling = false
-                    errorMessage = "Code expired. Please close and try again."
-                    print("❌ Device code expired")
-                }
-            } catch DeviceFlowError.accessDenied {
-                await MainActor.run {
-                    isPolling = false
-                    errorMessage = "Authorization was denied. Please close and try again."
-                    print("❌ User denied authorization")
-                }
-            } catch DeviceFlowError.tokenExchangeFailed {
-                await MainActor.run {
-                    isPolling = false
-                    errorMessage = "Failed to get device code. Check your internet connection."
-                    print("❌ Device flow failed")
-                }
+            } catch is CancellationError {
+                // Dismissed by user
             } catch {
                 await MainActor.run {
                     isPolling = false
-                    errorMessage = "Error: \(error.localizedDescription)"
-                    print("❌ Device flow error: \(error)")
+                    stopCountdown()
+                    errorMessage = error.localizedDescription
                 }
             }
         }
     }
 
-    private func startTimer() {
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
-            timeRemaining -= 1
-            if timeRemaining <= 0 {
+    private func startCountdown() {
+        stopCountdown()
+        countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+            if timeRemaining > 0 {
+                timeRemaining -= 1
+            } else {
                 cleanup()
-                errorMessage = "Code expired. Please try again."
+                errorMessage = "The code expired. Click Try Again for a new code."
             }
-        }
-        // Add to run loop to ensure it fires even during UI interactions
-        if let timer = timer {
-            RunLoop.main.add(timer, forMode: .common)
         }
     }
 
+    private func stopCountdown() {
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+    }
+
     private func cleanup() {
-        timer?.invalidate()
-        timer = nil
+        stopCountdown()
         GitHubOAuthManager.shared.cancelDeviceFlow()
     }
 
     private func formatTime(_ seconds: Int) -> String {
-        let minutes = seconds / 60
-        let secs = seconds % 60
-        return String(format: "%d:%02d", minutes, secs)
+        String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }

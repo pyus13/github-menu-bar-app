@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-class TokenManager {
+final class TokenManager {
     static let shared = TokenManager()
 
     private let service = "com.githubprmenubar.token"
@@ -9,22 +9,27 @@ class TokenManager {
 
     private init() {}
 
+    @discardableResult
     func saveToken(_ token: String) -> Bool {
-        guard let tokenData = token.data(using: .utf8) else {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let tokenData = trimmed.data(using: .utf8) else {
             return false
         }
 
-        // Delete any existing token first
         deleteToken()
 
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecValueData as String: tokenData
+            kSecValueData as String: tokenData,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
         ]
 
         let status = SecItemAdd(query as CFDictionary, nil)
+        if status != errSecSuccess {
+            AppLogger.log("Keychain save failed with status \(status)", category: "Auth")
+        }
         return status == errSecSuccess
     }
 
@@ -42,7 +47,8 @@ class TokenManager {
 
         guard status == errSecSuccess,
               let data = result as? Data,
-              let token = String(data: data, encoding: .utf8) else {
+              let token = String(data: data, encoding: .utf8),
+              !token.isEmpty else {
             return nil
         }
 
@@ -60,140 +66,95 @@ class TokenManager {
     }
 
     func hasToken() -> Bool {
-        return getToken() != nil
+        getToken() != nil
     }
 }
 
-// MARK: - JWT Generator
+// MARK: - GitHub CLI (gh) Detection
 
-enum JWTError: Error {
-    case invalidPrivateKey
-    case jwtGenerationFailed
-    case encodingFailed
+struct DetectedGHCLISession: Equatable {
+    let token: String
+    let host: String
+    let login: String?
 }
 
-class JWTGenerator {
-    static func generateJWT(appId: String, privateKey: String) throws -> String {
-        // Parse PEM private key
-        let secKey = try parsePrivateKey(pem: privateKey)
+enum GHCLIDetector {
+    private static let candidatePaths = [
+        "/opt/homebrew/bin/gh",
+        "/usr/local/bin/gh",
+        "/usr/bin/gh"
+    ]
 
-        // Create JWT header
-        let header = ["alg": "RS256", "typ": "JWT"]
-        let headerData = try JSONSerialization.data(withJSONObject: header)
-        let headerBase64 = base64URLEncode(headerData)
-
-        // Create JWT payload
-        let now = Int(Date().timeIntervalSince1970)
-        let payload = [
-            "iat": now,
-            "exp": now + 600, // 10 minutes
-            "iss": appId
-        ] as [String : Any]
-        let payloadData = try JSONSerialization.data(withJSONObject: payload)
-        let payloadBase64 = base64URLEncode(payloadData)
-
-        // Create signature
-        let signatureInput = "\(headerBase64).\(payloadBase64)"
-        let signature = try signRS256(message: signatureInput, privateKey: secKey)
-        let signatureBase64 = base64URLEncode(signature)
-
-        return "\(signatureInput).\(signatureBase64)"
+    static func findGHBinary() -> String? {
+        for path in candidatePaths {
+            if FileManager.default.isExecutableFile(atPath: path) {
+                return path
+            }
+        }
+        return nil
     }
 
-    private static func parsePrivateKey(pem: String) throws -> SecKey {
-        // Remove PEM headers/footers and whitespace
-        let pemContent = pem
-            .replacingOccurrences(of: "-----BEGIN RSA PRIVATE KEY-----", with: "")
-            .replacingOccurrences(of: "-----END RSA PRIVATE KEY-----", with: "")
-            .replacingOccurrences(of: "-----BEGIN PRIVATE KEY-----", with: "")
-            .replacingOccurrences(of: "-----END PRIVATE KEY-----", with: "")
-            .replacingOccurrences(of: "\n", with: "")
-            .replacingOccurrences(of: "\r", with: "")
-            .replacingOccurrences(of: " ", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Detects an active GitHub CLI (`gh`) sign-in without blocking the main thread.
+    static func detect(host: String = "github.com") async -> DetectedGHCLISession? {
+        guard let ghPath = findGHBinary() else { return nil }
+        let targetHost = host.isEmpty ? "github.com" : host
 
-        guard let keyData = Data(base64Encoded: pemContent) else {
-            throw JWTError.invalidPrivateKey
-        }
+        return await Task.detached(priority: .userInitiated) {
+            guard let token = runProcess(ghPath, arguments: ["auth", "token", "--hostname", targetHost]),
+                  !token.isEmpty else {
+                return nil
+            }
 
-        // Try different key formats
-        let attributes: [CFString: Any] = [
-            kSecAttrKeyType: kSecAttrKeyTypeRSA,
-            kSecAttrKeyClass: kSecAttrKeyClassPrivate,
-            kSecAttrKeySizeInBits: 2048
-        ]
-
-        var error: Unmanaged<CFError>?
-        guard let secKey = SecKeyCreateWithData(keyData as CFData, attributes as CFDictionary, &error) else {
-            throw JWTError.invalidPrivateKey
-        }
-
-        return secKey
+            // Best-effort parse of active login from `gh auth status`
+            let login = parseActiveLogin(ghPath: ghPath, host: targetHost)
+            return DetectedGHCLISession(token: token, host: targetHost, login: login)
+        }.value
     }
 
-    private static func signRS256(message: String, privateKey: SecKey) throws -> Data {
-        guard let messageData = message.data(using: .utf8) else {
-            throw JWTError.encodingFailed
+    private static func parseActiveLogin(ghPath: String, host: String) -> String? {
+        guard let output = runProcess(ghPath, arguments: ["auth", "status", "--hostname", host], captureStderr: true) else {
+            return nil
         }
-
-        var error: Unmanaged<CFError>?
-        guard let signature = SecKeyCreateSignature(
-            privateKey,
-            .rsaSignatureMessagePKCS1v15SHA256,
-            messageData as CFData,
-            &error
-        ) else {
-            throw JWTError.jwtGenerationFailed
+        // Matches: "Logged in to github.com account pyus13 (...)"
+        for line in output.components(separatedBy: .newlines) {
+            if let range = line.range(of: "account ") {
+                let after = line[range.upperBound...]
+                if let token = after.split(separator: " ").first {
+                    return String(token)
+                }
+            }
         }
-
-        return signature as Data
+        return nil
     }
 
-    private static func base64URLEncode(_ data: Data) -> String {
-        let base64 = data.base64EncodedString()
-        return base64
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
-}
+    private static func runProcess(_ executablePath: String, arguments: [String], captureStderr: Bool = false) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executablePath)
+        process.arguments = arguments
 
-// MARK: - Auth Providers
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
 
-enum AuthError: Error {
-    case noCredentials
-    case invalidPrivateKey
-    case jwtGenerationFailed
-    case validationFailed
-}
-
-protocol GitHubAuthProvider {
-    func getAuthToken() async throws -> String
-    func validateAuth() async -> Bool
-    func invalidate()
-}
-
-// MARK: - PAT Auth Provider
-
-class PATAuthProvider: GitHubAuthProvider {
-    func getAuthToken() async throws -> String {
-        guard let token = TokenManager.shared.getToken() else {
-            throw AuthError.noCredentials
-        }
-        return token
-    }
-
-    func validateAuth() async -> Bool {
         do {
-            _ = try await GitHubAPIClient.shared.getCurrentUser()
-            return true
+            try process.run()
+            process.waitUntilExit()
         } catch {
-            return false
+            return nil
         }
-    }
 
-    func invalidate() {
-        TokenManager.shared.deleteToken()
+        let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+        var text = String(data: outData, encoding: .utf8) ?? ""
+        if captureStderr {
+            let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            if let errText = String(data: errData, encoding: .utf8), !errText.isEmpty {
+                text += "\n" + errText
+            }
+        }
+
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard process.terminationStatus == 0 || captureStderr else { return nil }
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
-

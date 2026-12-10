@@ -1,15 +1,25 @@
 import Foundation
 
-enum PRGroup: String, CaseIterable {
-    case needsYourReview = "Needs your review"
+enum PopoverTab: String, CaseIterable, Identifiable {
+    case inbox = "Inbox"
+    case review = "Review"
+    case mine = "Mine"
+
+    var id: String { rawValue }
+}
+
+enum PRGroup: String, CaseIterable, Identifiable {
     case returnedToYou = "Returned to you"
-    case approved = "Approved"
+    case approved = "Approved & ready"
     case waitingForReviewers = "Waiting for reviewers"
     case drafts = "Drafts"
-    case mergingAndMerged = "Merging and recently merged"
-    case waitingForAuthor = "Waiting for author"
+    case recentlyMerged = "Recently merged"
 
-    var displayName: String {
-        return self.rawValue
+    var id: String { rawValue }
+
+    var displayName: String { rawValue }
+
+    var defaultExpanded: Bool {
+        self != .recentlyMerged
     }
 }
