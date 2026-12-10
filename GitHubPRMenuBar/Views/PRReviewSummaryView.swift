@@ -56,17 +56,21 @@ struct PRReviewSummaryView: View {
                                     .font(.caption)
                                     .fontWeight(.medium)
                                     .foregroundColor(.primary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                 if !event.excerpt.isEmpty && event.excerpt != event.prTitle {
                                     Text("— \"\(event.excerpt)\"")
                                         .font(.caption)
                                         .foregroundColor(.secondary)
                                         .lineLimit(1)
+                                        .truncationMode(.tail)
                                 }
                                 Spacer(minLength: 4)
                                 Text(PRItemView.shortRelativeTime(from: event.timestamp))
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                                     .monospacedDigit()
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                         }
                     }

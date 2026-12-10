@@ -23,26 +23,44 @@ Modern repositories — especially with coding agents and CI pipelines — gener
 
 ## Install
 
-### Option 1: One-Line Installer (macOS 13+)
+### Option 1: Install with GitHub CLI (works for private & public repos)
 
-Downloads the latest GitHub Release (or builds locally with Xcode if no release archive is published yet) and installs to `/Applications/GitHubPRMenuBar.app`:
+If you have access to this repository via `gh` (`gh auth login`):
+
+```bash
+# Download the latest release DMG or ZIP (once a release is published):
+gh release download -R pyus13/github-menu-bar-app --pattern '*.zip' -D /tmp/gh-pr-menubar
+ditto -xk /tmp/gh-pr-menubar/*.zip /tmp/gh-pr-menubar/app
+cp -R /tmp/gh-pr-menubar/app/GitHubPRMenuBar.app /Applications/
+open /Applications/GitHubPRMenuBar.app
+```
+
+Or run the bundled installer script from a local checkout:
+
+```bash
+gh repo clone pyus13/github-menu-bar-app
+cd github-menu-bar-app
+./install.sh
+```
+
+### Option 2: Download DMG or One-Line Installer (once public)
+
+Once the repository is public and a release is published:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/pyus13/github-menu-bar-app/main/install.sh | bash
 ```
 
-### Option 2: Download DMG from GitHub Releases
+Or download `GitHubPRMenuBar-v*.dmg` from [Releases](https://github.com/pyus13/github-menu-bar-app/releases), drag **GitHubPRMenuBar.app** into **Applications**, and launch it.
 
-1. Download the latest `GitHubPRMenuBar-v*.dmg` from [Releases](https://github.com/pyus13/github-menu-bar-app/releases).
-2. Open the DMG and drag **GitHubPRMenuBar.app** into **Applications**.
-3. Launch **GitHubPRMenuBar** from Applications (on first open of an unsigned build, right-click → **Open**).
+> **First launch on macOS 15+ (unsigned local/release builds):** Double-click **GitHubPRMenuBar.app** once, dismiss the Gatekeeper dialog, then open **System Settings › Privacy & Security** and click **Open Anyway**. (Once Developer ID signing and notarization are enabled in `release.yml`, this step is no longer needed.)
 
 ### Option 3: Build from Source
 
 Requires macOS 13+ and Xcode 15+:
 
 ```bash
-git clone https://github.com/pyus13/github-menu-bar-app.git
+gh repo clone pyus13/github-menu-bar-app
 cd github-menu-bar-app
 ./build_dmg.sh
 cp -R ./build/Build/Products/Release/GitHubPRMenuBar.app /Applications/
@@ -125,7 +143,3 @@ open /Applications/GitHubPRMenuBar.app
 
 - **OAuth Device Flow (optional):** To bundle a GitHub OAuth App for Device Flow sign-in, register an OAuth App on GitHub with Device Flow enabled and set `GITHUB_OAUTH_CLIENT_ID` in [`Config/OAuthConfig.xcconfig`](Config/OAuthConfig.xcconfig) before building. When left blank, the app hides Device Flow and presents GitHub CLI (`gh`) import and Personal Access Token sign-in cleanly.
 - **Automated Releases:** Tagging a version (e.g., `git tag v2.0.0 && git push origin v2.0.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds a Universal (`arm64` + `x86_64`) macOS app, packages `.dmg` and `.zip` artifacts with SHA-256 checksums, and publishes a GitHub Release automatically.
-
-## License
-
-MIT

@@ -300,17 +300,9 @@ struct InboxThreadGroup: Identifiable, Hashable {
         latestItem.targetUrl
     }
 
-    /// Clean line 2 copy, e.g. "carol requested changes · alice, bob +2 · acme/mobile-app #3021 · 2h"
+    /// Clean line 2 copy, e.g. "alice commented · acme/mobile-app #3021" (individual participants live in expanded Activity)
     var subtitleLine: String {
-        var actorClause = "\(latestItem.actor.login) \(latestItem.kind.shortVerb)"
-        if !otherActorLogins.isEmpty {
-            let shown = otherActorLogins.prefix(2).joined(separator: ", ")
-            let extraEvents = max(0, events.count - 1)
-            actorClause += " · \(shown) +\(extraEvents)"
-        } else if events.count > 1 {
-            actorClause += " (+\(events.count - 1))"
-        }
-        return "\(actorClause) · \(repositoryName) #\(String(prNumber))"
+        "\(latestItem.actor.login) \(latestItem.kind.shortVerb) · \(repositoryName) #\(String(prNumber))"
     }
 }
 
