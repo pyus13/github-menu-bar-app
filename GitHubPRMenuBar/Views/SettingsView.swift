@@ -25,6 +25,7 @@ struct SettingsView: View {
     @ObservedObject var settings = AppSettings.shared
     @ObservedObject var dataStore = PRDataStore.shared
     @ObservedObject var classifier = BotClassifier.shared
+    @ObservedObject var updateManager = UpdateManager.shared
 
     @State private var selectedTab: SettingsTab
 
@@ -106,7 +107,7 @@ struct SettingsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 520, height: 480)
+        .frame(width: 520, height: 600)
         .onAppear {
             settings.syncLaunchAtLoginState()
             slackEnabled = SlackNotificationManager.shared.isEnabled()
@@ -173,8 +174,72 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            Section("Software Update") {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Version \(updateManager.currentVersionString) (\(updateManager.currentBuildString))")
+                            .font(.body)
+                            .monospacedDigit()
+                        Text(updateStatusCaption)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+
+                    Spacer()
+
+                    if case .updateAvailable(let release) = updateManager.state {
+                        Button("Install v\(release.version.description)") {
+                            Task { await updateManager.installUpdate(release) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else {
+                        Button(updateManager.state.isBusy ? "Working…" : "Check Now") {
+                            Task { await updateManager.checkForUpdates(manual: true) }
+                        }
+                        .disabled(updateManager.state.isBusy)
+                    }
+                }
+
+                Toggle("Check for updates automatically", isOn: $settings.autoCheckForUpdates)
+                    .onChange(of: settings.autoCheckForUpdates) { _ in
+                        updateManager.startScheduledChecks()
+                    }
+
+                Toggle("Install updates silently in the background", isOn: $settings.autoInstallUpdates)
+                    .disabled(!settings.autoCheckForUpdates)
+
+                if settings.autoInstallUpdates {
+                    Text("Downloads, verifies SHA-256 checksum, and relaunches automatically when the popover is closed.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
         }
         .formStyle(.grouped)
+    }
+
+    private var updateStatusCaption: String {
+        switch updateManager.state {
+        case .idle:
+            return "Checks GitHub Releases every 6 hours"
+        case .checking:
+            return "Checking GitHub Releases…"
+        case .upToDate(let checkedAt):
+            let df = DateFormatter()
+            df.timeStyle = .short
+            return "You're up to date (checked \(df.string(from: checkedAt)))"
+        case .updateAvailable(let release):
+            return "Version \(release.version.description) is ready to install"
+        case .downloading(let release):
+            return "Downloading v\(release.version.description)…"
+        case .verifying(let release):
+            return "Verifying SHA-256 for v\(release.version.description)…"
+        case .installing:
+            return "Installing update and relaunching…"
+        case .error(let msg):
+            return msg
+        }
     }
 
     // MARK: - 2. Notifications Tab

@@ -2,10 +2,11 @@
 set -euo pipefail
 
 VERSION="${1:-2.0.0}"
+BUILD_NUMBER="${2:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$PROJECT_DIR"
 
-echo "Building GitHub PR Menu Bar v${VERSION}..."
+echo "Building GitHub PR Menu Bar v${VERSION} (${BUILD_NUMBER})..."
 
 rm -rf build
 rm -f GitHubPRMenuBar*.dmg
@@ -17,6 +18,8 @@ xcodebuild \
   -derivedDataPath ./build \
   ARCHS="arm64 x86_64" \
   ONLY_ACTIVE_ARCH=NO \
+  MARKETING_VERSION="${VERSION}" \
+  CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
   CODE_SIGN_IDENTITY="${CODE_SIGN_IDENTITY:--}" \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGNING_ALLOWED=YES \

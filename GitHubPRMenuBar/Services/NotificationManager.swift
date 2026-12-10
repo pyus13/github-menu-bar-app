@@ -146,6 +146,18 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         )
     }
 
+    func notifyAppUpdate(title: String, body: String, urlString: String) {
+        guard AppSettings.shared.notificationsEnabled else { return }
+        postNotification(
+            identifier: "app-update-\(UUID().uuidString)",
+            title: title,
+            subtitle: "Software Update",
+            body: body,
+            threadIdentifier: "app-update",
+            userInfo: ["targetUrl": urlString]
+        )
+    }
+
     func sendTestNotification() async -> Bool {
         let granted = await requestAuthorization()
         guard granted else { return false }

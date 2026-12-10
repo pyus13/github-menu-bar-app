@@ -32,6 +32,7 @@
 		AA0026 /* ReviewSummarizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0026 /* ReviewSummarizer.swift */; };
 		AA0027 /* PRReviewSummaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0027 /* PRReviewSummaryView.swift */; };
 		AA0028 /* ScreenshotRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0028 /* ScreenshotRenderer.swift */; };
+		AA0030 /* UpdateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0030 /* UpdateManager.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -63,6 +64,7 @@
 		BB0027 /* PRReviewSummaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRReviewSummaryView.swift; sourceTree = "<group>"; };
 		BB0028 /* ScreenshotRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotRenderer.swift; sourceTree = "<group>"; };
 		BB0029 /* OAuthConfig.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/OAuthConfig.xcconfig; sourceTree = "<group>"; };
+		BB0030 /* UpdateManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateManager.swift; sourceTree = "<group>"; };
 		CC0001 /* GitHubPRMenuBar.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GitHubPRMenuBar.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -142,6 +144,7 @@
 				BB0025 /* NotificationManager.swift */,
 				BB0026 /* ReviewSummarizer.swift */,
 				BB0028 /* ScreenshotRenderer.swift */,
+				BB0030 /* UpdateManager.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -253,6 +256,7 @@
 				AA0026 /* ReviewSummarizer.swift in Sources */,
 				AA0027 /* PRReviewSummaryView.swift in Sources */,
 				AA0028 /* ScreenshotRenderer.swift in Sources */,
+				AA0030 /* UpdateManager.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

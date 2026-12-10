@@ -44,6 +44,13 @@ final class AppSettings: ObservableObject {
         static let seededActivityIds = "seededActivityIds"
         static let hasCompletedSetup = "hasCompletedSetup"
 
+        // Software updates
+        static let autoCheckForUpdates = "autoCheckForUpdates"
+        static let autoInstallUpdates = "autoInstallUpdates"
+        static let skippedUpdateVersion = "skippedUpdateVersion"
+        static let lastNotifiedUpdateVersion = "lastNotifiedUpdateVersion"
+        static let justUpdatedToVersion = "justUpdatedToVersion"
+
         // Notification preferences
         static let notificationsEnabled = "nativeNotificationsEnabled"
         static let notifyHumanComment = "notifyHumanComment"
@@ -180,6 +187,29 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(quietHoursEndHour, forKey: Keys.quietHoursEndHour) }
     }
 
+    // MARK: - Software Updates
+    @Published var autoCheckForUpdates: Bool {
+        didSet { defaults.set(autoCheckForUpdates, forKey: Keys.autoCheckForUpdates) }
+    }
+
+    @Published var autoInstallUpdates: Bool {
+        didSet { defaults.set(autoInstallUpdates, forKey: Keys.autoInstallUpdates) }
+    }
+
+    @Published var skippedUpdateVersion: String {
+        didSet { defaults.set(skippedUpdateVersion, forKey: Keys.skippedUpdateVersion) }
+    }
+
+    var lastNotifiedUpdateVersion: String {
+        get { defaults.string(forKey: Keys.lastNotifiedUpdateVersion) ?? "" }
+        set { defaults.set(newValue, forKey: Keys.lastNotifiedUpdateVersion) }
+    }
+
+    var justUpdatedToVersion: String {
+        get { defaults.string(forKey: Keys.justUpdatedToVersion) ?? "" }
+        set { defaults.set(newValue, forKey: Keys.justUpdatedToVersion) }
+    }
+
     // MARK: - Derived URLs & Config
 
     var effectiveHost: String {
@@ -297,6 +327,10 @@ final class AppSettings: ObservableObject {
         quietHoursEnabled = defaults.bool(forKey: Keys.quietHoursEnabled)
         quietHoursStartHour = defaults.object(forKey: Keys.quietHoursStartHour) as? Int ?? 22
         quietHoursEndHour = defaults.object(forKey: Keys.quietHoursEndHour) as? Int ?? 8
+
+        autoCheckForUpdates = defaults.object(forKey: Keys.autoCheckForUpdates) as? Bool ?? true
+        autoInstallUpdates = defaults.bool(forKey: Keys.autoInstallUpdates)
+        skippedUpdateVersion = defaults.string(forKey: Keys.skippedUpdateVersion) ?? ""
 
         syncLaunchAtLoginState()
     }

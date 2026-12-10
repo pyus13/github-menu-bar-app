@@ -34,6 +34,7 @@ Filter out bot noise, summarize reviews at a glance, and get notified only when 
 - **Public, Private & Enterprise Repos** — Works with personal repos, private organizations, GitHub Enterprise Server, and external public repositories you watch by URL.
 - **Fast GraphQL Sync** — Fetches PRs, review threads, comments, author types (`User` vs `Bot`), and combined CI check rollups in a single GraphQL query with an offline cache.
 - **100% Native macOS** — Pure SwiftUI + AppKit, zero third-party dependencies, full Light/Dark vibrancy, keyboard navigation, and VoiceOver support.
+- **Built-In Auto-Updates** — Checks GitHub Releases automatically, notifies you with a quiet inline update banner, verifies SHA-256 checksums, and updates & relaunches in one click (or silently in the background when enabled).
 
 ---
 
