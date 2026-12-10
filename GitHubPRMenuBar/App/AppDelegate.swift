@@ -8,7 +8,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     var popover: NSPopover?
     var setupWindow: NSWindow?
     var settingsWindow: NSWindow?
-    private var unreadDotView: NSView?
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -68,21 +67,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         statusItem = item
 
         if let button = item.button {
-            let symbol = NSImage(systemSymbolName: "arrow.triangle.pull", accessibilityDescription: "GitHub Pull Requests")
-            symbol?.isTemplate = true
-            button.image = symbol
+            button.image = MenuBarIcon.image(unread: false)
             button.imagePosition = .imageLeading
             button.action = #selector(togglePopover)
             button.target = self
-
-            // Small accent dot subview for unread human activity (keeps base icon strictly template)
-            let dot = NSView(frame: NSRect(x: 15, y: 12, width: 6, height: 6))
-            dot.wantsLayer = true
-            dot.layer?.cornerRadius = 3
-            dot.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
-            dot.isHidden = true
-            button.addSubview(dot)
-            unreadDotView = dot
         }
 
         // Native NSPopover — 400 pt wide, dynamically sized to content up to 560 pt max
@@ -115,19 +103,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         let unread = PRDataStore.shared.unreadInboxCount
         let showCount = AppSettings.shared.showMenuBarCount
 
-        // Keep icon strictly template so macOS tints it accurately in Light & Dark mode
-        let symbol = NSImage(systemSymbolName: "arrow.triangle.pull", accessibilityDescription: "GitHub Pull Requests")
-        symbol?.isTemplate = true
-        button.image = symbol
-
-        if showCount && unread > 0 {
-            button.title = " \(unread)"
-        } else {
-            button.title = ""
-        }
-
-        unreadDotView?.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
-        unreadDotView?.isHidden = (unread == 0)
+        // One template image per state: macOS tints it for light, dark, and highlighted menu bars,
+        // and the unread badge is cut into the glyph instead of floating over it.
+        button.image = MenuBarIcon.image(unread: unread > 0)
+        button.title = (showCount && unread > 0) ? "\(unread)" : ""
+        button.setAccessibilityLabel(unread > 0 ? "Pull requests, \(unread) unread" : "Pull requests")
     }
 
     @objc func togglePopover() {
@@ -243,5 +223,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     func applicationWillTerminate(_ notification: Notification) {
         PRDataStore.shared.stopAutoRefresh()
+    }
+}
+
+// MARK: - Menu bar icon
+
+/// The menu bar glyph: the same pull-request mark as the app icon, drawn as an 18 pt template
+/// image so it reads as a native menu bar extra. The unread state adds a badge knocked out of
+/// the glyph (like Mail and Messages) rather than a coloured dot laid over it.
+enum MenuBarIcon {
+    private static var cache: [Bool: NSImage] = [:]
+
+    static func image(unread: Bool) -> NSImage {
+        if let cached = cache[unread] { return cached }
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
+            draw(unread: unread)
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = unread ? "Pull requests, unread activity" : "Pull requests"
+        cache[unread] = image
+        return image
+    }
+
+    private static func draw(unread: Bool) {
+        let stroke: CGFloat = 1.5
+        let ring: CGFloat = 1.85
+        let left: CGFloat = 4.5, right: CGFloat = 12.5
+        let top: CGFloat = 4.5, bottom: CGFloat = 13.5
+        let bend: CGFloat = 2.5
+        let tip: CGFloat = 8.7, arm: CGFloat = 1.7
+        let badgeCenter = NSPoint(x: 15.4, y: 2.6)
+        let badgeRadius: CGFloat = 2.3, badgeGap: CGFloat = 1.1
+
+        NSGraphicsContext.saveGraphicsState()
+        if unread {
+            // Clip away a ring around the badge so the glyph never touches it.
+            let clip = NSBezierPath(rect: NSRect(x: 0, y: 0, width: 18, height: 18))
+            let r = badgeRadius + badgeGap
+            clip.appendOval(in: NSRect(x: badgeCenter.x - r, y: badgeCenter.y - r, width: r * 2, height: r * 2))
+            clip.windingRule = .evenOdd
+            clip.addClip()
+        }
+
+        NSColor.black.setStroke()
+        func node(_ x: CGFloat, _ y: CGFloat) {
+            let path = NSBezierPath(ovalIn: NSRect(x: x - ring, y: y - ring, width: ring * 2, height: ring * 2))
+            path.lineWidth = stroke
+            path.stroke()
+        }
+        node(left, top); node(left, bottom); node(right, bottom)
+
+        let path = NSBezierPath()
+        path.lineWidth = stroke
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        // Left branch.
+        path.move(to: NSPoint(x: left, y: top + ring + stroke / 2))
+        path.line(to: NSPoint(x: left, y: bottom - ring - stroke / 2))
+        // Right branch rising and bending into the arrow.
+        path.move(to: NSPoint(x: right, y: bottom - ring - stroke / 2))
+        path.line(to: NSPoint(x: right, y: top + bend))
+        path.appendArc(from: NSPoint(x: right, y: top), to: NSPoint(x: right - bend, y: top), radius: bend)
+        path.line(to: NSPoint(x: tip, y: top))
+        // Arrow head.
+        path.move(to: NSPoint(x: tip + arm, y: top - arm))
+        path.line(to: NSPoint(x: tip, y: top))
+        path.line(to: NSPoint(x: tip + arm, y: top + arm))
+        path.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+
+        if unread {
+            NSColor.black.setFill()
+            NSBezierPath(ovalIn: NSRect(x: badgeCenter.x - badgeRadius, y: badgeCenter.y - badgeRadius,
+                                        width: badgeRadius * 2, height: badgeRadius * 2)).fill()
+        }
     }
 }

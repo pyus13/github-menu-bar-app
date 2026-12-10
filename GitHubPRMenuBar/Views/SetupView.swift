@@ -460,12 +460,12 @@ struct SetupView: View {
 
             // Live notification banner preview
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "arrow.triangle.pull")
-                    .font(.title3)
-                    .foregroundColor(.accentColor)
-                    .frame(width: 28, height: 28)
-                    .background(Color.accentColor.opacity(0.12))
-                    .cornerRadius(6)
+                // macOS shows the app icon on every banner, so the preview does too.
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 32, height: 32)
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
