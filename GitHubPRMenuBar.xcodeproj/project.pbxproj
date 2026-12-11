@@ -21,6 +21,7 @@
 		AA0012 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0012 /* SettingsView.swift */; };
 		AA0013 /* SetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0013 /* SetupView.swift */; };
 		AA0014 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0014 /* Assets.xcassets */; };
+		AA0099 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = BB0099 /* AppIcon.icon */; };
 		AA0016 /* GitHubOAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0018 /* GitHubOAuthManager.swift */; };
 		AA0019 /* DeviceAuthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0019 /* DeviceAuthView.swift */; };
 		AA0020 /* SlackNotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0020 /* SlackNotificationManager.swift */; };
@@ -50,6 +51,7 @@
 		BB0012 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		BB0013 /* SetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupView.swift; sourceTree = "<group>"; };
 		BB0014 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		BB0099 /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		BB0015 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB0016 /* GitHubPRMenuBar.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = GitHubPRMenuBar.entitlements; sourceTree = "<group>"; };
 		BB0018 /* GitHubOAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubOAuthManager.swift; sourceTree = "<group>"; };
@@ -96,6 +98,7 @@
 				EE0006 /* Services */,
 				EE0007 /* Views */,
 				BB0014 /* Assets.xcassets */,
+				BB0099 /* AppIcon.icon */,
 				BB0016 /* GitHubPRMenuBar.entitlements */,
 			);
 			path = GitHubPRMenuBar;
@@ -222,6 +225,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0014 /* Assets.xcassets in Resources */,
+				AA0099 /* AppIcon.icon in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
