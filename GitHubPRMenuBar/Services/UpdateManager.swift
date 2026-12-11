@@ -445,6 +445,9 @@ final class UpdateManager: ObservableObject {
           exit 1
         fi
 
+        touch "$TARGET"
+        /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET" 2>/dev/null || true
+
         rm -rf "$STAGING_DIR"
         open -n "$TARGET"
         """

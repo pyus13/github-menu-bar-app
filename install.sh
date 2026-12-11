@@ -75,6 +75,8 @@ pkill -x GitHubPRMenuBar 2>/dev/null || true
 rm -rf "${INSTALL_DIR}/${APP_NAME}"
 cp -R "$APP_SRC" "${INSTALL_DIR}/${APP_NAME}"
 xattr -dr com.apple.quarantine "${INSTALL_DIR}/${APP_NAME}" 2>/dev/null || true
+touch "${INSTALL_DIR}/${APP_NAME}"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "${INSTALL_DIR}/${APP_NAME}" 2>/dev/null || true
 
 echo "Installed to ${INSTALL_DIR}/${APP_NAME}"
 open "${INSTALL_DIR}/${APP_NAME}"
