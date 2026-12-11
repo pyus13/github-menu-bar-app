@@ -1,5 +1,6 @@
 // Renders the GitHub PR Menu Bar app icon (macOS Big Sur+ grid) and a social preview.
-// Usage: swift scripts/render_icon.swift GitHubPRMenuBar/Assets.xcassets/AppIcon.appiconset
+// Usage: swift scripts/render_icon.swift <out_dir>  (the social preview and README artwork;
+// the app icon itself is GitHubPRMenuBar/AppIcon.icon, see scripts/render_icon_layers.swift)
 // (social_preview.png is written alongside; move it to docs/assets/.)
 import AppKit
 import CoreGraphics
