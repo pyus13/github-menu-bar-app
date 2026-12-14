@@ -1,8 +1,6 @@
 <div align="center">
 
-<p align="center">
-  <img src="docs/assets/icon.png" width="128" alt="GitHub PR Menu Bar icon" />
-</p>
+![GitHub PR Menu Bar — Your PRs, minus the noise. The Inbox shows teammate feedback with five bots hidden.](docs/assets/banner.png)
 
 # GitHub PR Menu Bar
 
