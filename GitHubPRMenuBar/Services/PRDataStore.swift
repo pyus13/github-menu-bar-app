@@ -28,6 +28,9 @@ final class PRDataStore: ObservableObject {
     @Published var lastRefreshTime: Date?
     @Published var unreadInboxCount: Int = 0
     @Published var totalHiddenBotsCount: Int = 0
+    @Published var prStats: PRStatsSnapshot?
+    @Published var isLoadingStats: Bool = false
+    @Published var statsError: AppError?
 
     private var refreshTimer: Timer?
     private var rateLimitBackoffUntil: Date?
@@ -43,6 +46,10 @@ final class PRDataStore: ObservableObject {
         return base
             .appendingPathComponent("GitHubPRMenuBar", isDirectory: true)
             .appendingPathComponent("pr-cache.json")
+    }
+
+    private var statsCacheFileURL: URL {
+        cacheFileURL.deletingLastPathComponent().appendingPathComponent("pr-stats-cache.json")
     }
 
     private init() {
@@ -124,32 +131,70 @@ final class PRDataStore: ObservableObject {
         } catch let apiError as GitHubAPIError {
             self.isInitialLoading = false
             self.isRefreshing = false
-            switch apiError {
-            case .offline:
-                self.appError = .offline(lastUpdated: self.lastRefreshTime)
-            case .unauthorized:
-                self.appError = .unauthorized
-            case .noToken:
-                self.appError = .noToken
-            case .rateLimitExceeded(let resetAt):
-                let resume = resetAt ?? Date().addingTimeInterval(60 * 15)
-                self.rateLimitBackoffUntil = resume
-                self.appError = .rateLimited(resetAt: resume)
-            case .networkError(let err):
-                self.appError = .network(err.localizedDescription)
-            case .decodingError(let err):
-                self.appError = .decoding(err.localizedDescription)
-            case .graphQLErrors(let msgs):
-                self.appError = .network(msgs.first ?? "GitHub GraphQL error")
-            case .invalidURL:
-                self.appError = .invalidConfiguration("Invalid GitHub host URL. Check Settings › Accounts & Repos.")
-            case .unknown(let msg):
-                self.appError = .network(msg)
-            }
+            self.appError = mapError(apiError, lastUpdated: self.lastRefreshTime)
         } catch {
             self.isInitialLoading = false
             self.isRefreshing = false
             self.appError = .network(error.localizedDescription)
+        }
+    }
+
+    func refreshStatsIfNeeded(force: Bool = false) async {
+        guard !isLoadingStats else { return }
+
+        if !force {
+            if let backoff = rateLimitBackoffUntil, Date() < backoff {
+                return
+            }
+            if let existing = prStats,
+               Date().timeIntervalSince(existing.fetchedAt) < 15 * 60,
+               currentUser == nil || existing.login.caseInsensitiveCompare(currentUser?.login ?? "") == .orderedSame {
+                return
+            }
+        }
+
+        isLoadingStats = true
+        if force {
+            statsError = nil
+        }
+
+        do {
+            let snapshot = try await GitHubAPIClient.shared.fetchAuthoredPRHistory()
+            self.prStats = snapshot
+            self.statsError = nil
+            self.isLoadingStats = false
+            saveStatsCache(snapshot)
+        } catch let apiError as GitHubAPIError {
+            self.isLoadingStats = false
+            self.statsError = mapError(apiError, lastUpdated: self.prStats?.fetchedAt)
+        } catch {
+            self.isLoadingStats = false
+            self.statsError = .network(error.localizedDescription)
+        }
+    }
+
+    private func mapError(_ apiError: GitHubAPIError, lastUpdated: Date?) -> AppError {
+        switch apiError {
+        case .offline:
+            return .offline(lastUpdated: lastUpdated)
+        case .unauthorized:
+            return .unauthorized
+        case .noToken:
+            return .noToken
+        case .rateLimitExceeded(let resetAt):
+            let resume = resetAt ?? Date().addingTimeInterval(60 * 15)
+            self.rateLimitBackoffUntil = resume
+            return .rateLimited(resetAt: resume)
+        case .networkError(let err):
+            return .network(err.localizedDescription)
+        case .decodingError(let err):
+            return .decoding(err.localizedDescription)
+        case .graphQLErrors(let msgs):
+            return .network(msgs.first ?? "GitHub GraphQL error")
+        case .invalidURL:
+            return .invalidConfiguration("Invalid GitHub host URL. Check Settings › Accounts & Repos.")
+        case .unknown(let msg):
+            return .network(msg)
         }
     }
 
@@ -574,6 +619,7 @@ final class PRDataStore: ObservableObject {
     }
 
     private func loadCache() {
+        loadStatsCache()
         guard let data = try? Data(contentsOf: cacheFileURL),
               let snapshot = try? JSONDecoder().decode(CachedPRSnapshot.self, from: data) else {
             return
@@ -582,6 +628,27 @@ final class PRDataStore: ObservableObject {
         self.allPRs = snapshot.pullRequests
         self.lastRefreshTime = snapshot.savedAt
         recomputeDerivedState()
+    }
+
+    private func saveStatsCache(_ snapshot: PRStatsSnapshot) {
+        let url = statsCacheFileURL
+        Task.detached(priority: .utility) {
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let data = try JSONEncoder().encode(snapshot)
+                try data.write(to: url, options: .atomic)
+            } catch {
+                AppLogger.log("Failed to save PR stats cache: \(error.localizedDescription)", category: "Cache")
+            }
+        }
+    }
+
+    private func loadStatsCache() {
+        guard let data = try? Data(contentsOf: statsCacheFileURL),
+              let snapshot = try? JSONDecoder().decode(PRStatsSnapshot.self, from: data) else {
+            return
+        }
+        self.prStats = snapshot
     }
 
     func resetAllData() {
@@ -598,7 +665,11 @@ final class PRDataStore: ObservableObject {
         failedRepos = []
         unreadInboxCount = 0
         totalHiddenBotsCount = 0
+        prStats = nil
+        isLoadingStats = false
+        statsError = nil
         hasSeededNotifications = false
         try? FileManager.default.removeItem(at: cacheFileURL)
+        try? FileManager.default.removeItem(at: statsCacheFileURL)
     }
 }
