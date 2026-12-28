@@ -12,6 +12,7 @@ struct MenuBarView: View {
     @State private var selectedRowIndex: Int?
     @State private var expandedPRIds: Set<Int>
     @State private var showingFailedReposPopover: Bool = false
+    private let initialStatsByYear: Bool
     @FocusState private var isSearchFieldFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -21,13 +22,15 @@ struct MenuBarView: View {
         settings: AppSettings = .shared,
         initialTab: PopoverTab = .inbox,
         initialExpandedPRIds: Set<Int> = [],
-        initialSelectedRowIndex: Int? = nil
+        initialSelectedRowIndex: Int? = nil,
+        initialStatsByYear: Bool = false
     ) {
         self.dataStore = dataStore ?? .shared
         self.settings = settings
         self._selectedTab = State(initialValue: initialTab)
         self._expandedPRIds = State(initialValue: initialExpandedPRIds)
         self._selectedRowIndex = State(initialValue: initialSelectedRowIndex)
+        self.initialStatsByYear = initialStatsByYear
     }
 
     private var isAuthExpired: Bool {
@@ -44,13 +47,13 @@ struct MenuBarView: View {
             VStack(spacing: 0) {
                 headerBar
                 tabSegmentedControl
-                if isSearchVisible {
+                if isSearchVisible && selectedTab != .stats {
                     searchBar
                 }
                 if let updateRelease = updateManager.state.availableRelease {
                     updateStrip(release: updateRelease)
                 }
-                if let error = dataStore.appError {
+                if let error = dataStore.appError, selectedTab != .stats || error.requiresReauth {
                     errorStrip(error)
                 }
 
@@ -64,7 +67,11 @@ struct MenuBarView: View {
 
                 Divider()
 
-                footerBar
+                if selectedTab == .stats {
+                    statsFooterBar
+                } else {
+                    footerBar
+                }
             }
             .frame(width: 400)
             .frame(maxHeight: 560, alignment: .top)
@@ -79,6 +86,24 @@ struct MenuBarView: View {
             Text("Pull Requests")
                 .font(.headline)
 
+            if selectedTab == .stats {
+                let login = dataStore.prStats?.login ?? dataStore.currentUser?.login ?? ""
+                if !login.isEmpty {
+                    Text(login)
+                        .font(.callout)
+                        .foregroundStyle(.primary.opacity(0.68))
+                }
+            } else if dataStore.lastRefreshTime != nil {
+                let openCount = dataStore.allPRs.filter(\.isOpen).count
+                Text("\(openCount) open")
+                    .font(.callout)
+                    .monospacedDigit()
+                    .foregroundStyle(.primary.opacity(0.68))
+                    .accessibilityLabel("Open pull requests in the last sync")
+                    .accessibilityValue(Text("\(openCount)"))
+                    .help("Open PRs from the last sync, including drafts and PRs from watched repositories.")
+            }
+
             Spacer()
 
             if selectedTab == .inbox && dataStore.unreadInboxCount > 0 {
@@ -92,13 +117,20 @@ struct MenuBarView: View {
                 .keyboardShortcut("a", modifiers: [.command, .shift])
             }
 
-            if dataStore.isRefreshing {
+            let isActiveTabRefreshing = selectedTab == .stats ? dataStore.isLoadingStats : dataStore.isRefreshing
+            if isActiveTabRefreshing {
                 ProgressView()
                     .controlSize(.small)
                     .frame(width: 24, height: 24)
             } else {
                 Button {
-                    Task { await dataStore.refresh(manual: true) }
+                    Task {
+                        if selectedTab == .stats {
+                            await dataStore.refreshStatsIfNeeded(force: true)
+                        } else {
+                            await dataStore.refresh(manual: true)
+                        }
+                    }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.callout)
@@ -156,16 +188,18 @@ struct MenuBarView: View {
         .frame(height: 44)
     }
 
-    // MARK: - Segmented Control (⌘1–3)
+    // MARK: - Segmented Control (⌘1–4)
 
     private var tabSegmentedControl: some View {
         Picker("View", selection: $selectedTab) {
-            tabLabel("Inbox", count: dataStore.unreadInboxCount > 0 ? dataStore.unreadInboxCount : filteredInboxThreads.count)
+            tabLabel("Inbox", count: dataStore.unreadInboxCount)
                 .tag(PopoverTab.inbox)
             tabLabel("Review", count: filteredReviewPRs.count)
                 .tag(PopoverTab.review)
             tabLabel("Mine", count: filteredMineOpenCount)
                 .tag(PopoverTab.mine)
+            Text("Stats")
+                .tag(PopoverTab.stats)
         }
         .pickerStyle(.segmented)
         .labelsHidden()
@@ -352,7 +386,7 @@ struct MenuBarView: View {
 
     @ViewBuilder
     private var contentArea: some View {
-        if dataStore.isInitialLoading {
+        if dataStore.isInitialLoading && selectedTab != .stats {
             skeletonLoadingView
         } else {
             switch selectedTab {
@@ -362,6 +396,8 @@ struct MenuBarView: View {
                 reviewTabContent
             case .mine:
                 mineTabContent
+            case .stats:
+                PRStatsView(dataStore: dataStore, settings: settings, initialByYear: initialStatsByYear)
             }
         }
     }
@@ -629,6 +665,34 @@ struct MenuBarView: View {
         .frame(height: 28)
     }
 
+    private var statsFooterBar: some View {
+        HStack(spacing: 6) {
+            if let stats = dataStore.prStats {
+                if dataStore.isLoadingStats {
+                    Text("Updating…")
+                } else if let error = dataStore.statsError {
+                    if case .offline = error {
+                        Label("Offline · Saved \(statsTimestampText(stats.fetchedAt))", systemImage: "wifi.slash")
+                    } else {
+                        Label("Saved \(statsTimestampText(stats.fetchedAt))", systemImage: "exclamationmark.triangle")
+                    }
+                } else {
+                    Text("Updated \(statsTimestampText(stats.fetchedAt))")
+                }
+            } else {
+                Text("Not updated yet")
+            }
+
+            Spacer()
+
+            Text(localTimeZoneLabel)
+        }
+        .font(.caption)
+        .foregroundStyle(.primary.opacity(0.68))
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+    }
+
     // MARK: - Filtering & Keyboard Navigation
 
     private var filteredInboxThreads: [InboxThreadGroup] {
@@ -679,6 +743,7 @@ struct MenuBarView: View {
         case .inbox: return filteredInboxThreads.count
         case .review: return filteredReviewPRs.count
         case .mine: return flatMinePRs.count
+        case .stats: return 0
         }
     }
 
@@ -687,6 +752,7 @@ struct MenuBarView: View {
             Button("") { selectedTab = .inbox }.keyboardShortcut("1", modifiers: .command)
             Button("") { selectedTab = .review }.keyboardShortcut("2", modifiers: .command)
             Button("") { selectedTab = .mine }.keyboardShortcut("3", modifiers: .command)
+            Button("") { selectedTab = .stats }.keyboardShortcut("4", modifiers: .command)
             Button("") { withSearchToggle() }.keyboardShortcut("f", modifiers: .command)
             Button("") { openSettingsWindow() }.keyboardShortcut(",", modifiers: .command)
             Button("") { moveSelection(by: -1) }.keyboardShortcut(.upArrow, modifiers: [])
@@ -701,6 +767,7 @@ struct MenuBarView: View {
     }
 
     private func withSearchToggle() {
+        guard selectedTab != .stats else { return }
         isSearchVisible.toggle()
         if isSearchVisible {
             isSearchFieldFocused = true
@@ -745,6 +812,8 @@ struct MenuBarView: View {
         case .mine:
             let prs = flatMinePRs
             if idx < prs.count { openPR(prs[idx]) }
+        case .stats:
+            return
         }
     }
 
@@ -760,6 +829,8 @@ struct MenuBarView: View {
         case .mine:
             let prs = flatMinePRs
             if idx < prs.count { toggleExpanded(prs[idx].id) }
+        case .stats:
+            return
         }
     }
 
@@ -809,5 +880,18 @@ struct MenuBarView: View {
         if seconds < 3600 { return "\(seconds / 60)m ago" }
         if seconds < 86400 { return "\(seconds / 3600)h ago" }
         return "\(seconds / 86400)d ago"
+    }
+
+    private func statsTimestampText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d 'at' h:mm a"
+        return formatter.string(from: date)
+    }
+
+    private var localTimeZoneLabel: String {
+        if let generic = TimeZone.current.localizedName(for: .generic, locale: .current) {
+            return generic.replacingOccurrences(of: " Time", with: " time")
+        }
+        return TimeZone.current.abbreviation() ?? "Local time"
     }
 }

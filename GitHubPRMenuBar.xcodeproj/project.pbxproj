@@ -34,6 +34,8 @@
 		AA0027 /* PRReviewSummaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0027 /* PRReviewSummaryView.swift */; };
 		AA0028 /* ScreenshotRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0028 /* ScreenshotRenderer.swift */; };
 		AA0030 /* UpdateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0030 /* UpdateManager.swift */; };
+		AA0031 /* PRStats.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0031 /* PRStats.swift */; };
+		AA0032 /* PRStatsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0032 /* PRStatsView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -67,6 +69,8 @@
 		BB0028 /* ScreenshotRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotRenderer.swift; sourceTree = "<group>"; };
 		BB0029 /* OAuthConfig.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/OAuthConfig.xcconfig; sourceTree = "<group>"; };
 		BB0030 /* UpdateManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateManager.swift; sourceTree = "<group>"; };
+		BB0031 /* PRStats.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRStats.swift; sourceTree = "<group>"; };
+		BB0032 /* PRStatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PRStatsView.swift; sourceTree = "<group>"; };
 		CC0001 /* GitHubPRMenuBar.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GitHubPRMenuBar.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -127,6 +131,7 @@
 			children = (
 				BB0003 /* PullRequest.swift */,
 				BB0004 /* PRGroup.swift */,
+				BB0031 /* PRStats.swift */,
 				BB0005 /* GitHubUser.swift */,
 				BB0021 /* AppError.swift */,
 			);
@@ -159,6 +164,7 @@
 				BB0010 /* PRGroupView.swift */,
 				BB0011 /* PRItemView.swift */,
 				BB0027 /* PRReviewSummaryView.swift */,
+				BB0032 /* PRStatsView.swift */,
 				BB0012 /* SettingsView.swift */,
 				BB0019 /* DeviceAuthView.swift */,
 				BB0013 /* SetupView.swift */,
@@ -261,6 +267,8 @@
 				AA0027 /* PRReviewSummaryView.swift in Sources */,
 				AA0028 /* ScreenshotRenderer.swift in Sources */,
 				AA0030 /* UpdateManager.swift in Sources */,
+				AA0031 /* PRStats.swift in Sources */,
+				AA0032 /* PRStatsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

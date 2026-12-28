@@ -4,6 +4,7 @@ enum PopoverTab: String, CaseIterable, Identifiable {
     case inbox = "Inbox"
     case review = "Review"
     case mine = "Mine"
+    case stats = "Stats"
 
     var id: String { rawValue }
 }

@@ -10,10 +10,14 @@ enum ScreenshotRenderer {
         let store = PRDataStore.shared
         let settings = AppSettings.shared
 
-        // Save/restore read IDs so preview rendering never mutates real user state
+        // Save/restore read IDs and stats so preview rendering never mutates real user state
         let savedReadIds = settings.readActivityIds
+        let savedStats = store.prStats
+        let savedStatsError = store.statsError
         defer {
             settings.readActivityIds = savedReadIds
+            store.prStats = savedStats
+            store.statsError = savedStatsError
         }
 
         populateSampleData(into: store, settings: settings)
@@ -64,6 +68,20 @@ enum ScreenshotRenderer {
                 store.isInitialLoading = false
                 populateSampleData(into: store, settings: settings)
                 return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .mine, initialExpandedPRIds: [3021]))
+            }),
+            ("stats_months", 400, 560, {
+                store.appError = nil
+                store.isInitialLoading = false
+                store.statsError = nil
+                populateSampleData(into: store, settings: settings)
+                return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .stats, initialStatsByYear: false))
+            }),
+            ("stats_years", 400, 560, {
+                store.appError = nil
+                store.isInitialLoading = false
+                store.statsError = nil
+                populateSampleData(into: store, settings: settings)
+                return AnyView(MenuBarView(dataStore: store, settings: settings, initialTab: .stats, initialStatsByYear: true))
             }),
             ("empty_inbox", 400, 560, {
                 store.appError = nil
@@ -358,6 +376,46 @@ enum ScreenshotRenderer {
         store.allPRs = [pr1, pr2, pr3, pr4, pr5, pr6]
         store.lastRefreshTime = now.addingTimeInterval(-120)
         store.failedRepos = []
+        store.prStats = sampleStats(for: me.login, now: now)
+        store.statsError = nil
         store.recomputeDerivedState()
+    }
+
+    private static func sampleStats(for login: String, now: Date) -> PRStatsSnapshot {
+        let cal = Calendar.current
+        let currentYear = cal.component(.year, from: now)
+        let currentMonth = cal.component(.month, from: now)
+
+        func makeNodes(year: Int, month: Int, merged: Int, open: Int, closed: Int) -> [PRHistoryNode] {
+            guard let date = cal.date(from: DateComponents(year: year, month: month, day: 15, hour: 12)) else {
+                return []
+            }
+            var out: [PRHistoryNode] = []
+            out.append(contentsOf: repeatElement(PRHistoryNode(createdAt: date, state: .merged), count: merged))
+            out.append(contentsOf: repeatElement(PRHistoryNode(createdAt: date, state: .open), count: open))
+            out.append(contentsOf: repeatElement(PRHistoryNode(createdAt: date, state: .closed), count: closed))
+            return out
+        }
+
+        // Fictional sample history across three years for clean screenshot verification
+        var nodes: [PRHistoryNode] = []
+        let monthlySamples: [(Int, Int, Int, Int)] = [
+            (1, 5, 0, 1), (2, 7, 0, 0), (3, 4, 0, 1), (4, 8, 0, 1),
+            (5, 6, 0, 0), (6, 9, 0, 1), (7, 11, 0, 2), (8, 13, 0, 1),
+            (9, 10, 0, 1), (10, 14, 1, 2), (11, 16, 1, 1), (12, 18, 3, 1)
+        ]
+        for (month, merged, open, closed) in monthlySamples where month <= currentMonth {
+            nodes.append(contentsOf: makeNodes(year: currentYear, month: month, merged: merged, open: open, closed: closed))
+        }
+        nodes.append(contentsOf: makeNodes(year: currentYear - 1, month: 10, merged: 54, open: 0, closed: 5))
+        nodes.append(contentsOf: makeNodes(year: currentYear - 2, month: 8, merged: 31, open: 0, closed: 3))
+
+        return PRStatsSnapshot(
+            login: login,
+            accountCreatedYear: currentYear - 2,
+            fetchedAt: now.addingTimeInterval(-120),
+            totalCountOnGitHub: nodes.count,
+            nodes: nodes
+        )
     }
 }

@@ -504,6 +504,111 @@ final class GitHubAPIClient {
         }
     }
 
+    // MARK: - Authored PR History Stats (GraphQL)
+
+    func fetchAuthoredPRHistory(maxPages: Int = 50) async throws -> PRStatsSnapshot {
+        let query = """
+        query ViewerPRHistory($after: String) {
+          viewer {
+            login
+            createdAt
+            pullRequests(first: 100, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
+              totalCount
+              pageInfo {
+                hasNextPage
+                endCursor
+              }
+              nodes {
+                createdAt
+                state
+              }
+            }
+          }
+          rateLimit {
+            remaining
+            resetAt
+          }
+        }
+        """
+
+        var cursor: String?
+        var viewerLogin: String = ""
+        var accountCreatedYear: Int = Calendar.current.component(.year, from: Date())
+        var totalCountOnGitHub = 0
+        var nodes: [PRHistoryNode] = []
+
+        for _ in 0..<maxPages {
+            var variables: [String: Any] = [:]
+            if let cursor {
+                variables["after"] = cursor
+            }
+
+            let request = try createGraphQLRequest(query: query, variables: variables)
+            let (data, httpResponse) = try await execute(request)
+
+            guard httpResponse.statusCode == 200 else {
+                throw GitHubAPIError.unknown("GraphQL HTTP \(httpResponse.statusCode)")
+            }
+
+            let decoded: GraphQLPRHistoryRoot
+            do {
+                decoded = try JSONDecoder().decode(GraphQLPRHistoryRoot.self, from: data)
+            } catch {
+                AppLogger.log("GraphQL PR history decode error: \(error)", category: "API")
+                throw GitHubAPIError.decodingError(error)
+            }
+
+            if let errors = decoded.errors, !errors.isEmpty {
+                let messages = errors.map(\.message)
+                if errors.contains(where: { $0.type == "RATE_LIMITED" || $0.message.lowercased().contains("rate limit") }) {
+                    let resetAt = decoded.data?.rateLimit?.resetAt.flatMap(parseISO8601)
+                    throw GitHubAPIError.rateLimitExceeded(resetAt: resetAt)
+                }
+                if decoded.data?.viewer == nil {
+                    throw GitHubAPIError.graphQLErrors(messages)
+                }
+            }
+
+            guard let viewer = decoded.data?.viewer,
+                  let connection = viewer.pullRequests else {
+                throw GitHubAPIError.unknown("Missing viewer PR history in GraphQL response")
+            }
+
+            viewerLogin = viewer.login
+            if let createdDate = parseISO8601(viewer.createdAt) {
+                accountCreatedYear = Calendar.current.component(.year, from: createdDate)
+            }
+            totalCountOnGitHub = connection.totalCount ?? totalCountOnGitHub
+
+            for node in connection.nodes ?? [] {
+                guard let createdAt = parseISO8601(node.createdAt) else { continue }
+                let state: PRHistoryState
+                switch node.state?.uppercased() {
+                case "MERGED": state = .merged
+                case "OPEN": state = .open
+                default: state = .closed
+                }
+                nodes.append(PRHistoryNode(createdAt: createdAt, state: state))
+            }
+
+            guard connection.pageInfo?.hasNextPage == true,
+                  let nextCursor = connection.pageInfo?.endCursor,
+                  !nextCursor.isEmpty else {
+                break
+            }
+            cursor = nextCursor
+        }
+
+        AppLogger.log("Fetched \(nodes.count)/\(totalCountOnGitHub) authored PR history nodes for \(viewerLogin)", category: "API")
+        return PRStatsSnapshot(
+            login: viewerLogin,
+            accountCreatedYear: accountCreatedYear,
+            fetchedAt: Date(),
+            totalCountOnGitHub: max(totalCountOnGitHub, nodes.count),
+            nodes: nodes
+        )
+    }
+
     // MARK: - Repositories & Organization Access Discovery
 
     func fetchRepositories(maxPages: Int = 3) async throws -> [GitHubRepository] {
@@ -795,5 +900,37 @@ private struct GraphQLCommitDetail: Codable {
 }
 
 private struct GraphQLStatusCheckRollup: Codable {
+    let state: String?
+}
+
+private struct GraphQLPRHistoryRoot: Codable {
+    let data: GraphQLPRHistoryData?
+    let errors: [GraphQLErrorItem]?
+}
+
+private struct GraphQLPRHistoryData: Codable {
+    let viewer: GraphQLPRHistoryViewer?
+    let rateLimit: GraphQLRateLimit?
+}
+
+private struct GraphQLPRHistoryViewer: Codable {
+    let login: String
+    let createdAt: String?
+    let pullRequests: GraphQLPRHistoryConnection?
+}
+
+private struct GraphQLPRHistoryConnection: Codable {
+    let totalCount: Int?
+    let pageInfo: GraphQLPageInfo?
+    let nodes: [GraphQLPRHistoryNode]?
+}
+
+private struct GraphQLPageInfo: Codable {
+    let hasNextPage: Bool?
+    let endCursor: String?
+}
+
+private struct GraphQLPRHistoryNode: Codable {
+    let createdAt: String?
     let state: String?
 }
